@@ -55,13 +55,10 @@ final class FakePlugin{
 
         $pluginManager = $createMock(PluginManager::class);
         $pluginManager->method("registerEvent")->willReturnCallback(
-            /**
-             * @param class-string<Event> $event
-             * @param \Closure(Event): void $handler
-             *
-             * @return RegisteredListener<Event>
-             */
+            /** @return RegisteredListener<Event> */
             function(string $event, \Closure $handler, int $priority, Plugin $plugin, bool $handleCancelled = false) : RegisteredListener{
+                assert(is_a($event, Event::class, true));
+                /** @var \Closure(Event): void $handler */
                 $listener = new RegisteredListener($handler, $priority, $plugin, $handleCancelled, new TimingsHandler("test"));
                 HandlerListManager::global()->getListFor($event)->register($listener);
                 $this->registrations[] = ["event" => $event, "plugin" => $plugin, "listener" => $listener];

@@ -183,18 +183,19 @@ final class SessionManagerTest extends SessionTestCase{
 
     public function testCallbacksAcceptSubclassTypedClosures() : void{
         $manager = new SessionManager($this->makePlugin()->plugin, RecordingSession::class);
-        $seen = [];
-        self::assertSame($manager, $manager->onSessionCreated(function(RecordingSession $s) use (&$seen) : void{
+        /** @var \ArrayObject<int, string> $seen */
+        $seen = new \ArrayObject();
+        self::assertSame($manager, $manager->onSessionCreated(function(RecordingSession $s) use ($seen) : void{
             $seen[] = "created";
         }));
-        self::assertSame($manager, $manager->onSessionTerminated(function(RecordingSession $s, string $reason) use (&$seen) : void{
+        self::assertSame($manager, $manager->onSessionTerminated(function(RecordingSession $s, string $reason) use ($seen) : void{
             $seen[] = "terminated:$reason";
         }));
 
         $manager->createSession($this->makePlayer());
         $manager->terminateAll(SessionTerminateReasons::COMPLETED);
 
-        self::assertSame(["created", "terminated:completed"], $seen);
+        self::assertSame(["created", "terminated:completed"], $seen->getArrayCopy());
     }
 
     public function testEventsAreDispatchedOnlyToSessionsOfThePlayerAndAnnotatedMethods() : void{

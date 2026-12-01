@@ -24,9 +24,9 @@ final class SessionSequenceTest extends SessionTestCase{
 
     public function testProgressionAndOnComplete() : void{
         $seq = $this->sequence();
-        /** @var list<Player> $completed */
-        $completed = [];
-        self::assertSame($seq, $seq->onComplete(function(Player $p) use (&$completed) : void{
+        /** @var \ArrayObject<int, Player> $completed */
+        $completed = new \ArrayObject();
+        self::assertSame($seq, $seq->onComplete(function(Player $p) use ($completed) : void{
             $completed[] = $p;
         }));
         $player = $this->makePlayer();
@@ -39,11 +39,11 @@ final class SessionSequenceTest extends SessionTestCase{
             $this->currentSession($seq, $player)->advance();
             self::assertSame($expected, $seq->getCurrentStep($player));
         }
-        self::assertSame([], $completed);
+        self::assertSame([], $completed->getArrayCopy());
 
         $this->currentSession($seq, $player)->advance();
         self::assertNull($seq->getCurrentStep($player));
-        self::assertSame([$player], $completed);
+        self::assertSame([$player], $completed->getArrayCopy());
         self::assertSame([
             StepOne::class . ":start",
             StepOne::class . ":onTerminate:completed",
