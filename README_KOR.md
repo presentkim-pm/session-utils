@@ -51,6 +51,7 @@ new SessionManager($this, CombatSession::class); // that is all the wiring
 - **이벤트당 PMMP 리스너 하나** : 같은 이벤트를 듣는 여러 세션 타입이 하나의 등록된 리스너를 공유합니다
 - **예측 가능한 종료 순서** : `onTerminate()`가 먼저, 그 다음 `onSessionTerminated` 콜백이 각각 정확히 한 번 실행됩니다
 - **실패는 격리** : `onStart()`, `onTerminate()`, 콜백에서 발생한 예외는 서버로 던져지지 않고 로그로 남습니다
+- **가벼운 상태도** : 플레이어별 값 하나나 쿨다운은 `PlayerMap`, `Cooldown`으로, 정리는 알아서
 - **테스트됨** : 실제 서버 코드를 대상으로 PHP 8.4 / 8.5에서 실행합니다
 
 ## 🎯 사용 사례
@@ -61,6 +62,7 @@ new SessionManager($this, CombatSession::class); // that is all the wiring
 | 영역 선택, 건축 도구, 편집 모드      | `createSession()` / `removeSession()`을 쓰는 태스크 세션  |
 | 튜토리얼, 퀘스트, 온보딩             | `SessionSequence`                                         |
 | 확인 프롬프트, 채팅 입력 흐름        | 끝나면 스스로 종료하는 태스크 세션                        |
+| 플레이어별 값 하나, 사용 쿨다운      | `PlayerMap`, `Cooldown`                                   |
 
 -----
 
@@ -290,38 +292,43 @@ final class MyPlugin extends PluginBase{
 `start()`와 `startFrom()`은 먼저 플레이어가 다른 단계에 가지고 있던 세션을 `RESTART`로 종료하므로, 플레이어가 동시에 두 단계에
 있는 일은 없습니다. 매니저와 마찬가지로 시퀀스도 플러그인이 비활성화되면 스스로 닫힙니다.
 
------
+### 작은 플레이어별 상태: `PlayerMap`과 `Cooldown`
 
-## 📚 예제
-
-<details>
-<summary><b>라이프사이클 세션으로 만드는 플레이어별 쿨다운</b></summary>
+플레이어 상태마다 세션 클래스가 필요하지는 않습니다. 값 하나나 쿨다운이라면 가벼운 진입점을 쓰세요.
 
 ```php
-final class CooldownSession extends Session implements LifecycleSession{
-    private float $until = 0.0;
+use kim\present\utils\session\Cooldown;
+use kim\present\utils\session\PlayerMap;
 
-    protected function onStart() : void{}
-    protected function onTerminate(string $reason) : void{}
+final class Main extends PluginBase{
+    /** @var PlayerMap<Vector3> player => last clicked block */
+    private PlayerMap $lastClicks;
+    private Cooldown $useCooldown;
 
-    public function use(float $seconds) : bool{
-        $now = microtime(true);
-        if($now < $this->until){
-            return false;
-        }
-        $this->until = $now + $seconds;
-        return true;
+    protected function onEnable() : void{
+        $this->lastClicks = new PlayerMap($this);   // 퇴장 때 비우고, 플러그인 비활성화 때 닫힘
+        $this->useCooldown = Cooldown::seconds(1.5); // 또는 Cooldown::ticks(30)
     }
-}
 
-// somewhere in a command or event handler
-$session = $this->cooldowns->getSessionOrThrow($player);
-if(!$session->use(5.0)){
-    $player->sendMessage("Wait a moment!");
+    public function onUse(Player $player, Vector3 $pos) : void{
+        if(!$this->useCooldown->try($player)){
+            $player->sendMessage($this->useCooldown->getRemainingTicks($player) . "틱 뒤에 다시 시도하세요");
+            return;
+        }
+        $this->lastClicks->set($player, $pos);
+    }
 }
 ```
 
-</details>
+- `PlayerMap`은 플레이어가 나가면 그 항목을 지우고(`MONITOR` 우선순위라 다른 퇴장 핸들러는 값을 그대로 읽을 수 있음),
+  플러그인이 비활성화되면 스스로 닫힙니다. `onRemove(fn(Player $player, $value) => ...)`는 맵에서 빠지는 모든 항목에 대해
+  실행되므로 메뉴 닫기 같은 정리에 씁니다.
+- `Cooldown`은 리스너가 필요 없습니다. 런타임 ID로 구분하고 끝난 항목은 스스로 정리합니다.
+- 둘 다 다시 쓰이지 않는 플레이어 런타임 ID를 키로 써서, 같은 이름으로 다시 접속한 플레이어에게 값이 넘어가지 않습니다.
+
+-----
+
+## 📚 예제
 
 <details>
 <summary><b>타임아웃이 있는 태스크 세션</b></summary>
@@ -413,6 +420,32 @@ $this->sessionManager->onSessionTerminated(function(WorldEditSession $session, s
 | `terminate(string $reason = MANUAL)`    | 이 세션을 매니저에서 제거합니다. 이미 종료되었다면 아무 일도 하지 않습니다 |
 | `protected onStart(): void`             | 훅. 세션이 시작될 때 한 번 호출                                        |
 | `protected onTerminate(string $reason)` | 훅. 세션이 끝날 때 한 번 호출                                          |
+
+### `PlayerMap<T>`
+
+| 메서드                                          | 설명                                                                  |
+|-------------------------------------------------|-----------------------------------------------------------------------|
+| `__construct(Plugin $plugin)`                   | 퇴장 때 항목을 지우고 플러그인 비활성화 때 맵을 닫음                  |
+| `get(Player $player): ?T`                       | 값, 없으면 `null`                                                     |
+| `getOrCreate(Player $player, Closure $factory): T` | 값. 없으면 `fn(Player): T`로 만들어 저장한 뒤 반환                 |
+| `set(Player $player, T $value): void`           | 값 저장. 닫힌 맵이면 `LogicException`                                 |
+| `has(Player $player): bool`                     | 값이 있는지(`null` 포함)                                              |
+| `remove(Player $player): ?T`                    | 값을 지우고 반환                                                      |
+| `onRemove(Closure $callback): self`             | `fn(Player, T): void`, 맵에서 빠지는 모든 항목마다 호출(`set()` 제외) |
+| `clear(): void` / `close(): void` / `isClosed(): bool` | 모든 항목 삭제 / 리스너까지 해제                               |
+| `getPlayers(): list<Player>`, `count()`, `foreach` | 값이 있는 플레이어, 개수, `Player => T` 순회                       |
+
+### `Cooldown`
+
+| 메서드                                           | 설명                                                 |
+|--------------------------------------------------|------------------------------------------------------|
+| `static ticks(int $ticks): Cooldown`             | `$ticks` 서버 틱짜리 쿨다운                          |
+| `static seconds(float $seconds): Cooldown`       | 초 단위, 틱으로 올림                                 |
+| `try(Player $player): bool`                      | 준비됐으면 쿨다운을 시작하고 `true`, 아니면 `false`  |
+| `isReady(Player $player): bool`                  | 쿨다운이 끝났는지                                    |
+| `getRemainingTicks(Player $player): int`         | 남은 틱, 준비됐으면 `0`                              |
+| `start(Player $player): void`                    | 쿨다운 시작 또는 재시작                              |
+| `reset(Player $player): void` / `clear(): void`  | 한 명 / 전체 쿨다운 종료                             |
 
 ### `SequenceSession`과 `SessionSequence`
 
@@ -609,6 +642,8 @@ src/kim/present/utils/session/
 ├── LifecycleSession.php
 ├── SessionManager.php
 ├── SessionTerminateReasons.php
+├── PlayerMap.php
+├── Cooldown.php
 ├── sequence/
 │   ├── SequenceSession.php
 │   ├── SequenceSessionManager.php
@@ -632,6 +667,7 @@ src/kim/present/utils/session/
 
 ```sh
 composer install --ignore-platform-req='ext-*'
+composer analyse # PHPStan 레벨 9 + strict rules
 composer test
 ```
 

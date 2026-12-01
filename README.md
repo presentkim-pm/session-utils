@@ -51,6 +51,7 @@ player up and ignore everyone else, and cleanup when the plugin is disabled. Thi
 - **One PMMP listener per event** : many session types listening to the same event share a single registered listener
 - **Predictable termination** : `onTerminate()` first, then the `onSessionTerminated` callback, each exactly once
 - **Failures stay contained** : an exception in `onStart()`, `onTerminate()` or a callback is logged, never thrown into the server
+- **Light state too** : `PlayerMap` and `Cooldown` for a single value or cooldown per player, cleaned up for you
 - **Tested** : run against the real server code on PHP 8.4 / 8.5
 
 ## 🎯 Use cases
@@ -61,6 +62,7 @@ player up and ignore everyone else, and cleanup when the plugin is disabled. Thi
 | Region selection, build tools, edit modes    | A task session with `createSession()` / `removeSession()` |
 | Tutorials, quests, onboarding                | `SessionSequence`                                         |
 | Confirmation prompts, chat input flows       | A task session that terminates itself when done           |
+| One value per player, use cooldowns          | `PlayerMap`, `Cooldown`                                   |
 
 -----
 
@@ -291,38 +293,44 @@ final class MyPlugin extends PluginBase{
 `start()` and `startFrom()` first terminate the player's session in any other step with `RESTART`, so a player is
 never in two steps at once. Like a manager, a sequence closes itself when the plugin is disabled.
 
------
+### Small per-player state: `PlayerMap` and `Cooldown`
 
-## 📚 Examples
-
-<details>
-<summary><b>Per-player cooldown on a lifecycle session</b></summary>
+Not every piece of player state needs a session class. For a single value or a cooldown, use the light entry points:
 
 ```php
-final class CooldownSession extends Session implements LifecycleSession{
-    private float $until = 0.0;
+use kim\present\utils\session\Cooldown;
+use kim\present\utils\session\PlayerMap;
 
-    protected function onStart() : void{}
-    protected function onTerminate(string $reason) : void{}
+final class Main extends PluginBase{
+    /** @var PlayerMap<Vector3> player => last clicked block */
+    private PlayerMap $lastClicks;
+    private Cooldown $useCooldown;
 
-    public function use(float $seconds) : bool{
-        $now = microtime(true);
-        if($now < $this->until){
-            return false;
-        }
-        $this->until = $now + $seconds;
-        return true;
+    protected function onEnable() : void{
+        $this->lastClicks = new PlayerMap($this);   // emptied on quit, closed on plugin disable
+        $this->useCooldown = Cooldown::seconds(1.5); // or Cooldown::ticks(30)
     }
-}
 
-// somewhere in a command or event handler
-$session = $this->cooldowns->getSessionOrThrow($player);
-if(!$session->use(5.0)){
-    $player->sendMessage("Wait a moment!");
+    public function onUse(Player $player, Vector3 $pos) : void{
+        if(!$this->useCooldown->try($player)){
+            $player->sendMessage("Wait " . $this->useCooldown->getRemainingTicks($player) . " ticks");
+            return;
+        }
+        $this->lastClicks->set($player, $pos);
+    }
 }
 ```
 
-</details>
+- `PlayerMap` removes a player's entry when they quit (at `MONITOR`, so other quit handlers can still read it)
+  and closes itself when the plugin is disabled. `onRemove(fn(Player $player, $value) => ...)` runs for every entry
+  that leaves the map, for example to close a menu.
+- `Cooldown` needs no listener: it is keyed by runtime id and prunes expired entries by itself.
+- Both key by the player's runtime id, which is never reused, so a value never leaks to a reconnecting player
+  with the same name.
+
+-----
+
+## 📚 Examples
 
 <details>
 <summary><b>Task session with a timeout</b></summary>
@@ -414,6 +422,32 @@ Namespace `kim\present\utils\session`. One manager per session class.
 | `terminate(string $reason = MANUAL)`    | Removes this session from its manager. No-op if it is already terminated             |
 | `protected onStart(): void`             | Hook, called once when the session starts                                            |
 | `protected onTerminate(string $reason)` | Hook, called once when the session ends                                              |
+
+### `PlayerMap<T>`
+
+| Method                                          | Description                                                                         |
+|-------------------------------------------------|-------------------------------------------------------------------------------------|
+| `__construct(Plugin $plugin)`                   | Removes entries on quit and closes the map when the plugin is disabled              |
+| `get(Player $player): ?T`                       | The value, or `null`                                                                |
+| `getOrCreate(Player $player, Closure $factory): T` | The value, created by `fn(Player): T` and stored first if missing               |
+| `set(Player $player, T $value): void`           | Stores a value. Throws `LogicException` when closed                                 |
+| `has(Player $player): bool`                     | Whether the player has a value, even `null`                                         |
+| `remove(Player $player): ?T`                    | Removes and returns the value                                                       |
+| `onRemove(Closure $callback): self`             | `fn(Player, T): void`, called for every entry that leaves the map (not on `set()`)  |
+| `clear(): void` / `close(): void` / `isClosed(): bool` | Removes every entry / also detaches the listeners                            |
+| `getPlayers(): list<Player>`, `count()`, `foreach` | Players with a value, size, `Player => T` iteration                              |
+
+### `Cooldown`
+
+| Method                                           | Description                                                      |
+|--------------------------------------------------|------------------------------------------------------------------|
+| `static ticks(int $ticks): Cooldown`             | A cooldown of `$ticks` server ticks                              |
+| `static seconds(float $seconds): Cooldown`       | Same, in seconds rounded up to ticks                             |
+| `try(Player $player): bool`                      | Starts the cooldown and returns `true` if ready, else `false`    |
+| `isReady(Player $player): bool`                  | Whether the cooldown is over                                     |
+| `getRemainingTicks(Player $player): int`         | Ticks left, `0` if ready                                         |
+| `start(Player $player): void`                    | Starts or restarts the cooldown                                  |
+| `reset(Player $player): void` / `clear(): void`  | Ends one / every cooldown                                        |
 
 ### `SequenceSession` and `SessionSequence`
 
@@ -611,6 +645,8 @@ src/kim/present/utils/session/
 ├── LifecycleSession.php
 ├── SessionManager.php
 ├── SessionTerminateReasons.php
+├── PlayerMap.php
+├── Cooldown.php
 ├── sequence/
 │   ├── SequenceSession.php
 │   ├── SequenceSessionManager.php
@@ -634,6 +670,7 @@ src/kim/present/utils/session/
 
 ```sh
 composer install --ignore-platform-req='ext-*'
+composer analyse # PHPStan level 9 with strict rules
 composer test
 ```
 
