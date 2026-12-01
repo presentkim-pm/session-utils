@@ -112,7 +112,11 @@ class SessionManager{
     /** Whether {@link close()} has been called. */
     private bool $closed = false;
 
-    /** Listener that closes this manager when its plugin is disabled. */
+    /**
+     * Listener that closes this manager when its plugin is disabled.
+     *
+     * @var RegisteredListener<PluginDisableEvent>|null
+     */
     private ?RegisteredListener $disableListener = null;
 
     /**
@@ -323,6 +327,8 @@ class SessionManager{
      * Not invoked when the session fails to start.
      *
      * @param \Closure(TSession): void $callback
+     *
+     * @return $this
      */
     public function onSessionCreated(\Closure $callback) : self{
         $this->onSessionCreated = $callback;
@@ -333,6 +339,8 @@ class SessionManager{
      * Registers a callback invoked after a session is terminated and removed.
      *
      * @param \Closure(TSession, string): void $callback
+     *
+     * @return $this
      */
     public function onSessionTerminated(\Closure $callback) : self{
         $this->onSessionTerminated = $callback;
@@ -543,13 +551,11 @@ class SessionManager{
         if($parameterType === null || $parameterType->allowsNull()){
             return false;
         }
-        if(!method_exists($parameterType, "getName")){
+        if(!$parameterType instanceof \ReflectionNamedType){
             return false;
         }
 
-        /** @var mixed $parameterType */
-        $typeName = $parameterType->getName();
-        return is_string($typeName) && is_a($typeName, Event::class, true);
+        return is_a($parameterType->getName(), Event::class, true);
     }
 
 }

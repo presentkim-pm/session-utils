@@ -50,7 +50,8 @@ final readonly class SessionMethodDispatcher extends BaseSessionEventDispatcher{
             // No active session for this player, nothing to dispatch.
             return;
         }
-        $session->{$this->methodName}($event);
+        // The method was validated as a #[SessionEventHandler] when the manager was created.
+        $session->{$this->methodName}($event); // @phpstan-ignore method.dynamicName
     }
 
 }

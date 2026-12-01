@@ -69,7 +69,7 @@ final class SessionSequence{
     /**
      * One manager per step, in progression order.
      *
-     * @var SequenceSessionManager[]
+     * @var list<SequenceSessionManager<SequenceSession>>
      */
     private array $managers = [];
 

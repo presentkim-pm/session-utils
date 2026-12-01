@@ -58,6 +58,7 @@ abstract readonly class BaseSessionEventDispatcher{
      * @param bool                        $handleCancelled Whether to dispatch even if the event is cancelled.
      * @param string                      $methodName      Name of the method to invoke on dispatch.
      *
+     * @phpstan-param SessionManager<*, *>   $sessionManager The manager that owns this dispatcher.
      * @phpstan-param class-string<Event> $eventClass      Fully-qualified event class name to listen for.
      */
     public function __construct(

@@ -31,7 +31,7 @@ use pocketmine\event\player\PlayerQuitEvent;
 use pocketmine\event\plugin\PluginDisableEvent;
 use pocketmine\event\RegisteredListener;
 use pocketmine\player\Player;
-use pocketmine\plugin\Plugin;
+use pocketmine\plugin\PluginBase;
 
 /**
  * A map of per-player values that empties itself.
@@ -67,15 +67,15 @@ final class PlayerMap implements \Countable, \IteratorAggregate{
 
     private bool $closed = false;
 
-    /** @var list<RegisteredListener> */
+    /** @var list<RegisteredListener<*>> */
     private array $listeners = [];
 
     /**
      * Creates a map that is cleaned up on player quit and closed when the plugin is disabled.
      *
-     * @param Plugin $plugin The plugin that owns the map.
+     * @param PluginBase $plugin The plugin that owns the map.
      */
-    public function __construct(Plugin $plugin){
+    public function __construct(PluginBase $plugin){
         $pluginManager = $plugin->getServer()->getPluginManager();
         $this->listeners[] = $pluginManager->registerEvent(
             PlayerQuitEvent::class,

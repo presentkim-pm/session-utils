@@ -49,7 +49,8 @@ final readonly class ManagerMethodDispatcher extends BaseSessionEventDispatcher{
      * @internal Called by {@link SessionEventListener::onEvent()}.
      */
     public function dispatch(Event $event, Player $player) : void{
-        $this->sessionManager->{$this->methodName}($event);
+        // The method name is fixed by SessionManager itself (onPlayerJoin / onPlayerQuit).
+        $this->sessionManager->{$this->methodName}($event); // @phpstan-ignore method.dynamicName
     }
 
 }

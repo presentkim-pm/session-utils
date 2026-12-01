@@ -56,6 +56,7 @@ final class SessionEventListener{
      */
     private array $eventDispatchers = [];
 
+    /** @var RegisteredListener<*>|null */
     private ?RegisteredListener $registeredListener = null;
 
     /**
@@ -125,10 +126,12 @@ final class SessionEventListener{
         return $this->eventDispatchers !== [];
     }
 
+    /** @param RegisteredListener<*> $registeredListener */
     public function setRegisteredListener(RegisteredListener $registeredListener) : void{
         $this->registeredListener = $registeredListener;
     }
 
+    /** @return RegisteredListener<*>|null */
     public function getRegisteredListener() : ?RegisteredListener{
         return $this->registeredListener;
     }
