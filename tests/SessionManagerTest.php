@@ -185,12 +185,13 @@ final class SessionManagerTest extends SessionTestCase{
         $manager = new SessionManager($this->makePlugin()->plugin, RecordingSession::class);
         /** @var \ArrayObject<int, string> $seen */
         $seen = new \ArrayObject();
-        self::assertSame($manager, $manager->onSessionCreated(function(RecordingSession $s) use ($seen) : void{
+        $created = $manager->onSessionCreated(function(RecordingSession $s) use ($seen) : void{
             $seen[] = "created";
-        }));
-        self::assertSame($manager, $manager->onSessionTerminated(function(RecordingSession $s, string $reason) use ($seen) : void{
+        });
+        $terminated = $manager->onSessionTerminated(function(RecordingSession $s, string $reason) use ($seen) : void{
             $seen[] = "terminated:$reason";
-        }));
+        });
+        self::assertSame([$manager, $manager], [$created, $terminated]);
 
         $manager->createSession($this->makePlayer());
         $manager->terminateAll(SessionTerminateReasons::COMPLETED);
