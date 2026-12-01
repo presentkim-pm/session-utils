@@ -9,6 +9,7 @@ use pocketmine\event\HandlerListManager;
 use pocketmine\event\plugin\PluginDisableEvent;
 use pocketmine\event\RegisteredListener;
 use pocketmine\player\Player;
+use pocketmine\plugin\Plugin;
 use pocketmine\plugin\PluginBase;
 use pocketmine\plugin\PluginManager;
 use pocketmine\Server;
@@ -26,7 +27,7 @@ final class FakePlugin{
     /** @var list<Player> */
     public array $onlinePlayers = [];
 
-    /** @var list<array{event: string, plugin: PluginBase, listener: RegisteredListener}> */
+    /** @var list<array{event: class-string<Event>, plugin: Plugin, listener: RegisteredListener<*>}> */
     public array $registrations = [];
 
     /** @var list<string> */
@@ -39,7 +40,9 @@ final class FakePlugin{
 
     /** @param \Closure(class-string): \PHPUnit\Framework\MockObject\Stub $createMock */
     public function __construct(\Closure $createMock){
-        $this->plugin = $createMock(PluginBase::class);
+        $plugin = $createMock(PluginBase::class);
+        assert($plugin instanceof PluginBase);
+        $this->plugin = $plugin;
 
         $logger = $createMock(\AttachableLogger::class);
         $logger->method("error")->willReturnCallback(function(string $message) : void{
@@ -48,11 +51,17 @@ final class FakePlugin{
         $logger->method("logException")->willReturnCallback(function(\Throwable $e) : void{
             $this->exceptions[] = $e;
         });
-        $this->plugin->method("getLogger")->willReturn($logger);
+        $plugin->method("getLogger")->willReturn($logger);
 
         $pluginManager = $createMock(PluginManager::class);
         $pluginManager->method("registerEvent")->willReturnCallback(
-            function(string $event, \Closure $handler, int $priority, $plugin, bool $handleCancelled = false) : RegisteredListener{
+            /**
+             * @param class-string<Event> $event
+             * @param \Closure(Event): void $handler
+             *
+             * @return RegisteredListener<Event>
+             */
+            function(string $event, \Closure $handler, int $priority, Plugin $plugin, bool $handleCancelled = false) : RegisteredListener{
                 $listener = new RegisteredListener($handler, $priority, $plugin, $handleCancelled, new TimingsHandler("test"));
                 HandlerListManager::global()->getListFor($event)->register($listener);
                 $this->registrations[] = ["event" => $event, "plugin" => $plugin, "listener" => $listener];

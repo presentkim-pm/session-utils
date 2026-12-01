@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace kim\present\utils\session\tests;
 
 use kim\present\utils\session\sequence\SessionSequence;
+use kim\present\utils\session\SessionManager;
 use kim\present\utils\session\SessionTerminateReasons;
 use kim\present\utils\session\tests\Fixture\LifecycleStep;
 use kim\present\utils\session\tests\Fixture\NotASequenceSession;
@@ -23,6 +24,7 @@ final class SessionSequenceTest extends SessionTestCase{
 
     public function testProgressionAndOnComplete() : void{
         $seq = $this->sequence();
+        /** @var list<Player> $completed */
         $completed = [];
         self::assertSame($seq, $seq->onComplete(function(Player $p) use (&$completed) : void{
             $completed[] = $p;
@@ -52,11 +54,18 @@ final class SessionSequenceTest extends SessionTestCase{
         ], StepOne::$log);
     }
 
+    /** @return list<SessionManager<*, *>> */
+    private function managersOf(SessionSequence $seq) : array{
+        $managers = (new \ReflectionProperty($seq, "managers"))->getValue($seq);
+        self::assertIsArray($managers);
+        self::assertContainsOnlyInstancesOf(SessionManager::class, $managers);
+        return array_values($managers);
+    }
+
     private function currentSession(SessionSequence $seq, Player $player) : \kim\present\utils\session\tests\Fixture\StepSession{
         $index = $seq->getCurrentStep($player);
         self::assertNotNull($index);
-        $reflection = new \ReflectionProperty($seq, "managers");
-        $session = $reflection->getValue($seq)[$index]->getSession($player);
+        $session = $this->managersOf($seq)[$index]->getSession($player);
         self::assertInstanceOf(\kim\present\utils\session\tests\Fixture\StepSession::class, $session);
         return $session;
     }
@@ -91,7 +100,9 @@ final class SessionSequenceTest extends SessionTestCase{
         $seq = $this->sequence();
         $player = $this->makePlayer();
 
-        foreach([3, -1, "Nope\\Missing"] as $step){
+        /** @var list<int|class-string> $steps */
+        $steps = [3, -1, "Nope\\Missing"];
+        foreach($steps as $step){
             try{
                 $seq->startFrom($player, $step);
                 self::fail("Expected exception for " . var_export($step, true));
@@ -118,8 +129,7 @@ final class SessionSequenceTest extends SessionTestCase{
         $seq->startFrom($player, StepThree::class);
         self::assertSame(2, $seq->getCurrentStep($player));
         $active = 0;
-        $managers = (new \ReflectionProperty($seq, "managers"))->getValue($seq);
-        foreach($managers as $manager){
+        foreach($this->managersOf($seq) as $manager){
             $active += count($manager->getAllSessions());
         }
         self::assertSame(1, $active);

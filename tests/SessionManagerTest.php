@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace kim\present\utils\session\tests;
 
-use kim\present\utils\session\listener\SessionEventListenerRegistry;
 use kim\present\utils\session\SessionManager;
 use kim\present\utils\session\SessionTerminateReasons;
 use kim\present\utils\session\tests\Fixture\FailingStartSession;
@@ -20,7 +19,7 @@ use pocketmine\player\chat\StandardChatFormatter;
 final class SessionManagerTest extends SessionTestCase{
 
     private function chat(\pocketmine\player\Player $player) : PlayerChatEvent{
-        return new PlayerChatEvent($player, "hi", [], new StandardChatFormatter("{%0}"));
+        return new PlayerChatEvent($player, "hi", [], new StandardChatFormatter());
     }
 
     public function testCreateGetRemove() : void{
@@ -31,7 +30,7 @@ final class SessionManagerTest extends SessionTestCase{
         self::assertSame(RecordingSession::class, $manager->getSessionClass());
         self::assertNull($manager->getSession($player));
 
-        $session = $manager->createSession($player);
+        $session = self::createSessionOf($manager, $player);
         self::assertInstanceOf(RecordingSession::class, $session);
         self::assertTrue($session->isActive());
         self::assertSame($player, $session->getPlayer());
@@ -75,8 +74,8 @@ final class SessionManagerTest extends SessionTestCase{
 
     public function testTerminateAll() : void{
         $manager = new SessionManager($this->makePlugin()->plugin, RecordingSession::class);
-        $a = $manager->createSession($this->makePlayer());
-        $b = $manager->createSession($this->makePlayer());
+        $a = self::createSessionOf($manager, $this->makePlayer());
+        $b = self::createSessionOf($manager, $this->makePlayer());
 
         self::assertSame(2, $manager->terminateAll(SessionTerminateReasons::MAINTENANCE));
         self::assertFalse($a->isActive());
@@ -93,7 +92,7 @@ final class SessionManagerTest extends SessionTestCase{
                 RecordingSession::$log[] = "callback:$reason";
             });
             $player = $this->makePlayer();
-            $session = $manager->createSession($player);
+            $session = self::createSessionOf($manager, $player);
 
             if($path === "self"){
                 $session->terminate(SessionTerminateReasons::TIMEOUT);
@@ -118,7 +117,7 @@ final class SessionManagerTest extends SessionTestCase{
         $manager->onSessionTerminated(function() use (&$called) : void{
             ++$called;
         });
-        $session = $manager->createSession($this->makePlayer());
+        $session = self::createSessionOf($manager, $this->makePlayer());
         $session->failOnTerminate = true;
 
         $manager->removeSession($session);
@@ -135,9 +134,9 @@ final class SessionManagerTest extends SessionTestCase{
     public function testStaleSessionDoesNotRemoveNewerSession() : void{
         $manager = new SessionManager($this->makePlugin()->plugin, RecordingSession::class);
         $player = $this->makePlayer();
-        $old = $manager->createSession($player);
+        $old = self::createSessionOf($manager, $player);
         $manager->removeSession($old);
-        $new = $manager->createSession($player);
+        $new = self::createSessionOf($manager, $player);
         self::assertNotSame($old, $new);
 
         $manager->removeSession($old);
@@ -203,11 +202,11 @@ final class SessionManagerTest extends SessionTestCase{
         $manager = new SessionManager($fake->plugin, RecordingSession::class);
         $withSession = $this->makePlayer();
         $without = $this->makePlayer();
-        $session = $manager->createSession($withSession);
+        $session = self::createSessionOf($manager, $withSession);
 
         $fake->fire($this->chat($withSession));
         $fake->fire($this->chat($without));
-        $fake->fire(new BlockBreakEvent($withSession, $this->createStub(\pocketmine\block\Block::class), $this->createStub(\pocketmine\item\Item::class), true, []));
+        $fake->fire(new BlockBreakEvent($withSession, self::createStub(\pocketmine\block\Block::class), self::createStub(\pocketmine\item\Item::class), true, []));
 
         self::assertSame(["chat"], $session->events);
         self::assertNull($manager->getSession($without));
@@ -217,7 +216,7 @@ final class SessionManagerTest extends SessionTestCase{
         $fake = $this->makePlugin();
         $manager = new SessionManager($fake->plugin, RecordingSession::class);
         $player = $this->makePlayer();
-        $session = $manager->createSession($player);
+        $session = self::createSessionOf($manager, $player);
 
         $fake->fire(new PlayerQuitEvent($player, "bye", "quit"));
 
@@ -231,7 +230,7 @@ final class SessionManagerTest extends SessionTestCase{
         $fake = $this->makePlugin();
         $manager = new SessionManager($fake->plugin, RecordingSession::class);
         $player = $this->makePlayer();
-        $session = $manager->createSession($player);
+        $session = self::createSessionOf($manager, $player);
 
         $manager->close();
         $manager->close(); // idempotent
@@ -261,8 +260,8 @@ final class SessionManagerTest extends SessionTestCase{
         $second = $this->makePlugin();
         $m1 = new SessionManager($first->plugin, RecordingSession::class);
         $m2 = new SessionManager($second->plugin, RecordingSession::class);
-        $s1 = $m1->createSession($this->makePlayer());
-        $s2 = $m2->createSession($this->makePlayer());
+        $s1 = self::createSessionOf($m1, $this->makePlayer());
+        $s2 = self::createSessionOf($m2, $this->makePlayer());
 
         $first->disable();
 
@@ -279,15 +278,15 @@ final class SessionManagerTest extends SessionTestCase{
         $m2 = new SessionManager($second->plugin, RecordingSession::class);
         $p1 = $this->makePlayer();
         $p2 = $this->makePlayer();
-        $s1 = $m1->createSession($p1);
-        $s2 = $m2->createSession($p2);
+        $s1 = self::createSessionOf($m1, $p1);
+        $s2 = self::createSessionOf($m2, $p2);
 
         self::assertSame(1, $first->countRegistrations(PlayerChatEvent::class));
         self::assertSame(1, $second->countRegistrations(PlayerChatEvent::class));
 
         // Disabling the plugin that registered first must not break the other plugin's sessions.
         $first->disable();
-        $this->assertFalse($s1->isActive());
+        self::assertFalse($s1->isActive());
         $second->fire($this->chat($p2));
         self::assertSame(["chat"], $s2->events);
 
@@ -304,7 +303,7 @@ final class SessionManagerTest extends SessionTestCase{
         $m1 = new SessionManager($fake->plugin, RecordingSession::class);
         $m2 = new SessionManager($fake->plugin, RecordingSession::class);
         $player = $this->makePlayer();
-        $s2 = $m2->createSession($player);
+        $s2 = self::createSessionOf($m2, $player);
 
         $m1->close();
         $fake->fire($this->chat($player));
@@ -320,7 +319,6 @@ final class SessionManagerTest extends SessionTestCase{
         $again = new SessionManager($fake->plugin, RecordingSession::class);
         self::assertSame(2, $fake->countRegistrations(PlayerChatEvent::class));
         $again->close();
-        self::assertNotNull(SessionEventListenerRegistry::getInstance());
     }
 
     public function testDisableEventOfAnotherPluginIsIgnored() : void{

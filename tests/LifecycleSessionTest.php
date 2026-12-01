@@ -28,7 +28,7 @@ final class LifecycleSessionTest extends SessionTestCase{
         self::assertInstanceOf(LifecycleRecordingSession::class, $session);
         self::assertTrue($session->isActive());
 
-        $fake->fire(new PlayerChatEvent($player, "hi", [], new StandardChatFormatter("{%0}")));
+        $fake->fire(new PlayerChatEvent($player, "hi", [], new StandardChatFormatter()));
         self::assertSame(1, $session->chats);
 
         $fake->fire(new PlayerQuitEvent($player, "bye", "quit"));

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace kim\present\utils\session\tests;
 
 use kim\present\utils\session\listener\SessionEventListenerRegistry;
+use kim\present\utils\session\Session;
+use kim\present\utils\session\SessionManager;
 use kim\present\utils\session\tests\Fixture\FailingStartSession;
 use kim\present\utils\session\tests\Fixture\FakePlugin;
 use kim\present\utils\session\tests\Fixture\LifecycleRecordingSession;
@@ -37,19 +39,34 @@ abstract class SessionTestCase extends TestCase{
     }
 
     protected function makePlugin() : FakePlugin{
-        return new FakePlugin(fn(string $class) => $this->createStub($class));
+        return new FakePlugin(static fn(string $class) => self::createStub($class));
     }
 
     protected function makePlayer(bool $online = true) : Player{
-        $player = $this->createStub(Player::class);
+        $player = self::createStub(Player::class);
         $id = $this->nextPlayerId++;
         $player->method("getId")->willReturn($id);
         $player->method("getName")->willReturn("Player$id");
         $player->method("isOnline")->willReturn($online);
 
         // Player::__destruct() needs these; without them the garbage collector crashes PHP at shutdown.
-        (new \ReflectionProperty(Player::class, "logger"))->setValue($player, $this->createStub(\Logger::class));
+        (new \ReflectionProperty(Player::class, "logger"))->setValue($player, self::createStub(\Logger::class));
         (new \ReflectionProperty(Entity::class, "closed"))->setValue($player, true);
         return $player;
+    }
+
+    /**
+     * Creates a session that is expected to start.
+     *
+     * @template TSession of Session
+     *
+     * @param SessionManager<*, TSession> $manager
+     *
+     * @return TSession
+     */
+    protected static function createSessionOf(SessionManager $manager, Player $player) : Session{
+        $session = $manager->createSession($player);
+        self::assertNotNull($session);
+        return $session;
     }
 }
