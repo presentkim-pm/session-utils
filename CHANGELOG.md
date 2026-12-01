@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.1.0 (2026-12-01)
+
+### ✨ Features
+- `PlayerMap<T>`: a per-player value map that removes a player's entry on quit (at `MONITOR`, after every other
+  quit handler) and closes itself when the plugin is disabled. `onRemove()` runs for every entry that leaves the map.
+- `Cooldown`: a per-player cooldown in ticks (`Cooldown::ticks(20)`, `Cooldown::seconds(1.5)`) with `try()`,
+  `isReady()`, `getRemainingTicks()`, `start()`, `reset()` and `clear()`. It needs no listener and prunes expired
+  entries by itself.
+
+### 🔄 Changes
+- PHPStan level 9 with strict rules runs in CI (`composer analyse`). Generic types are now declared on
+  `RegisteredListener` and `SessionManager` uses; `onSessionCreated()` / `onSessionTerminated()` are typed to return `$this`.
+
 ## 2.0.0 (2026-11-27)
 
 The Poggit virion version for the original [pmmp/PocketMine-MP](https://github.com/pmmp/PocketMine-MP) 5.x is kept on the
