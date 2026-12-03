@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace kim\present\utils\session\tests\Fixture;
 
 use kim\present\utils\session\Session;
+use kim\present\utils\session\SessionManager;
 use kim\present\utils\session\SessionTerminateReasons;
+use pocketmine\plugin\PluginBase;
 
+/** @extends Session<SessionManager<PluginBase, TerminateOnStartSession>> */
 final class TerminateOnStartSession extends Session{
 
     /** @var list<string> */

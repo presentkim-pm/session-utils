@@ -265,7 +265,7 @@ final class SessionSequenceTest extends SessionTestCase{
         $fake = $this->makePlugin();
 
         try{
-            new SessionSequence($fake->plugin, StepOne::class, StepTwo::class, NotASequenceSession::class);
+            (new \ReflectionClass(SessionSequence::class))->newInstance($fake->plugin, StepOne::class, StepTwo::class, NotASequenceSession::class);
             self::fail("Expected exception");
         }catch(\InvalidArgumentException){
         }

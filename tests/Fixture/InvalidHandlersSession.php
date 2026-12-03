@@ -6,11 +6,14 @@ namespace kim\present\utils\session\tests\Fixture;
 
 use kim\present\utils\session\listener\attribute\SessionEventHandler;
 use kim\present\utils\session\Session;
+use kim\present\utils\session\SessionManager;
 use pocketmine\event\block\BlockBreakEvent;
 use pocketmine\event\player\PlayerChatEvent;
 use pocketmine\event\plugin\PluginDisableEvent;
+use pocketmine\plugin\PluginBase;
 
 /** Only onChat() is a valid handler; the others must be skipped with a warning. */
+/** @extends Session<SessionManager<PluginBase, InvalidHandlersSession>> */
 final class InvalidHandlersSession extends Session{
 
     /** @var list<string> */

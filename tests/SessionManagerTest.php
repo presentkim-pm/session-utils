@@ -416,14 +416,15 @@ final class SessionManagerTest extends SessionTestCase{
         $ended = self::createSessionOf($manager, $this->makePlayer());
         $manager->removeSession($ended);
 
-        $seen = [];
-        $manager->onSessionCreated(function(RecordingSession $session) use (&$seen) : void{
-            $seen[] = $session;
+        /** @var \ArrayObject<int, RecordingSession> $seen */
+        $seen = new \ArrayObject();
+        $manager->onSessionCreated(function(RecordingSession $session) use ($seen) : void{
+            $seen->append($session);
         });
-        self::assertSame([$first, $second], $seen);
+        self::assertSame([$first, $second], $seen->getArrayCopy());
 
         $third = self::createSessionOf($manager, $this->makePlayer());
-        self::assertSame([$first, $second, $third], $seen);
+        self::assertSame([$first, $second, $third], $seen->getArrayCopy());
     }
 
     public function testOnSessionCreatedCoversPlayersOnlineWhenTheManagerIsConstructed() : void{

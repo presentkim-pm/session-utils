@@ -98,17 +98,17 @@ final class CooldownTest extends SessionTestCase{
     }
 
     public function testTryReadsTheClockOnce() : void{
-        $reads = 0;
-        $cooldown = Cooldown::ticks(10, static function() use (&$reads) : int{
-            ++$reads;
+        $reads = new \ArrayObject();
+        $cooldown = Cooldown::ticks(10, static function() use ($reads) : int{
+            $reads->append(true);
             return 0;
         });
         $player = $this->makePlayer();
 
         $cooldown->try($player);
-        self::assertSame(1, $reads);
+        self::assertCount(1, $reads);
         $cooldown->try($player);
-        self::assertSame(2, $reads);
+        self::assertCount(2, $reads);
     }
 
     public function testStartRestartsRunningCooldown() : void{
