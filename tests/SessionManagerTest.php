@@ -458,13 +458,16 @@ final class SessionManagerTest extends SessionTestCase{
         $plugin = $this->makePlugin()->plugin;
         $reflection = new \ReflectionClass(SessionManager::class);
 
+        $rejected = 0;
         foreach([\stdClass::class, "Nope\\Missing", StepOne::class] as $class){
             try{
                 $reflection->newInstance($plugin, $class);
                 self::fail("Expected exception for $class");
             }catch(\InvalidArgumentException){
+                ++$rejected;
             }
         }
+        self::assertSame(3, $rejected);
     }
 
     public function testHandlersWithInvalidSignaturesAreSkippedWithWarnings() : void{
