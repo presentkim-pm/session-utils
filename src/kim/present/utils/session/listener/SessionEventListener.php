@@ -27,6 +27,7 @@ declare(strict_types=1);
 namespace kim\present\utils\session\listener;
 
 use kim\present\utils\session\listener\dispatcher\BaseSessionEventDispatcher;
+use kim\present\utils\session\listener\dispatcher\ManagerMethodDispatcher;
 use pocketmine\event\Cancellable;
 use pocketmine\event\Event;
 use pocketmine\event\RegisteredListener;
@@ -72,9 +73,11 @@ final class SessionEventListener{
     /**
      * Handles the PMMP event and dispatches it to relevant sessions.
      *
-     * This method is called by PocketMine-MP's event system. All targets are resolved
-     * before the first handler runs; a resolved session that is no longer active when its
-     * turn comes is skipped.
+     * This method is called by PocketMine-MP's event system. Session targets are resolved
+     * before the first handler runs, so a session created by another session's handler
+     * during this dispatch does not receive the event. Only the manager's own join/quit
+     * handling refreshes the targets of that manager. A resolved session that is no longer
+     * active when its turn comes is skipped.
      *
      * If handleCancelled is false and the event becomes cancelled mid-dispatch
      * (e.g. by a preceding dispatcher's session handler), remaining dispatchers
@@ -89,16 +92,21 @@ final class SessionEventListener{
             return;
         }
 
+        // Resolve session targets up front so that a session created by another
+        // session's handler during this dispatch (e.g. SequenceSession::next())
+        // does not receive the same event again.
         $targets = [];
-        foreach($this->eventDispatchers as $dispatcher){
-            $target = $dispatcher->resolveTarget($player);
-            if($target !== null){
-                $targets[] = [$dispatcher, $target];
-            }
+        foreach($this->eventDispatchers as $key => $dispatcher){
+            $targets[$key] = $dispatcher->resolveTarget($player);
         }
 
         $cancellable = $event instanceof Cancellable ? $event : null;
-        foreach($targets as [$dispatcher, $target]){
+        foreach($this->eventDispatchers as $key => $dispatcher){
+            $target = $targets[$key] ?? null;
+            if($target === null){
+                continue;
+            }
+
             // Skip remaining dispatchers if the event was cancelled mid-dispatch
             // and this listener does not handle cancelled events.
             if($cancellable !== null && !$dispatcher->handleCancelled && $cancellable->isCancelled()){
@@ -106,6 +114,16 @@ final class SessionEventListener{
             }
 
             $dispatcher->dispatch($event, $target);
+
+            if($dispatcher instanceof ManagerMethodDispatcher){
+                // The manager itself may have created or removed the player's session
+                // (join / quit), so the later dispatchers of the same manager see it.
+                foreach($this->eventDispatchers as $laterKey => $later){
+                    if($later !== $dispatcher && $later->sessionManager === $dispatcher->sessionManager){
+                        $targets[$laterKey] = $later->resolveTarget($player);
+                    }
+                }
+            }
         }
     }
 
