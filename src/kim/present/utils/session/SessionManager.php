@@ -30,7 +30,10 @@ use kim\present\utils\session\listener\attribute\SessionEventHandler;
 use kim\present\utils\session\listener\dispatcher\BaseSessionEventDispatcher;
 use kim\present\utils\session\listener\dispatcher\ManagerMethodDispatcher;
 use kim\present\utils\session\listener\dispatcher\SessionMethodDispatcher;
+use kim\present\utils\session\listener\PlayerSource;
 use kim\present\utils\session\listener\SessionEventListenerRegistry;
+use kim\present\utils\session\sequence\SequenceSession;
+use kim\present\utils\session\sequence\SequenceSessionManager;
 use pocketmine\event\Event;
 use pocketmine\event\EventPriority;
 use pocketmine\event\HandlerListManager;
@@ -61,6 +64,11 @@ use Throwable;
  * for the players that are already online when the manager is constructed (e.g. when the
  * plugin is enabled late or reloaded), so that no player is left without a session.
  *
+ * Event handlers receive the events of their own player only. The player is read from the event's
+ * `getPlayer()` or, failing that, `getEntity()` (so for an entity damage event, the victim's session
+ * is the one that receives it). Handlers whose event class has neither method are ignored with a warning,
+ * as are handlers whose parameter type does not accept the attribute's event class, and non-public ones.
+ *
  * The manager closes itself automatically when its plugin is disabled. {@link close()}
  * terminates every session and detaches all listeners; a closed manager cannot create sessions.
  *
@@ -73,19 +81,19 @@ class SessionManager{
      * @var PluginBase      $plugin The plugin that owns this manager.
      * @phpstan-var TPlugin $plugin The plugin that owns this manager.
      */
-    protected readonly PluginBase $plugin;
+    private readonly PluginBase $plugin;
 
     /**
      * @var string                         $sessionClass The session class this manager handles.
      * @phpstan-var class-string<TSession> $sessionClass The session class this manager handles.
      */
-    protected readonly string $sessionClass;
+    private readonly string $sessionClass;
 
     /**
      * @var Session[] [player runtime id => session]
      * @phpstan-var array<int, TSession> [player runtime id => session]
      */
-    protected array $sessions = [];
+    private array $sessions = [];
 
     /**
      * Dispatchers collected from the session class at construction time.
@@ -93,7 +101,7 @@ class SessionManager{
      *
      * @var list<BaseSessionEventDispatcher>
      */
-    protected array $eventBindingList = [];
+    private array $eventBindingList = [];
 
     /**
      * Callback invoked after a session is created and started.
@@ -125,18 +133,42 @@ class SessionManager{
      *
      * @phpstan-param TPlugin                $plugin       The plugin that owns this manager.
      * @phpstan-param class-string<TSession> $sessionClass The session class this manager handles.
+     *
+     * @throws \InvalidArgumentException If $sessionClass is not a {@link Session} subclass, or if it is a
+     *                                   {@link SequenceSession} and this manager is not a {@link SequenceSessionManager}.
      */
     public function __construct(
         PluginBase $plugin,
         string $sessionClass
     ){
+        if(!is_a($sessionClass, Session::class, true)){
+            throw new \InvalidArgumentException("$sessionClass must extend " . Session::class . " to be managed.");
+        }
+        if(is_a($sessionClass, SequenceSession::class, true) && !$this instanceof SequenceSessionManager){
+            throw new \InvalidArgumentException(
+                "$sessionClass extends " . SequenceSession::class . " and must be managed by a " .
+                SequenceSessionManager::class . " (use a SessionSequence), not by a plain SessionManager."
+            );
+        }
+
         $this->plugin = $plugin;
         $this->sessionClass = $sessionClass;
         $this->collectSessionLifecycleBindings();
         $this->collectSessionEventBindings();
+        $this->collectSessionQuitBinding();
         $this->registerEventBindings();
         $this->registerDisableListener();
         $this->createSessionsForOnlinePlayers();
+    }
+
+    /**
+     * Returns the plugin that owns this manager.
+     *
+     * @return PluginBase
+     * @phpstan-return TPlugin
+     */
+    public function getPlugin() : PluginBase{
+        return $this->plugin;
     }
 
     /**
@@ -166,9 +198,13 @@ class SessionManager{
      * Creates a new session for a player.
      *
      * If a session already exists for the player, the existing session is returned.
-     * On instantiation or start failure, the error is logged and null is returned. A session whose
-     * start failed is terminated with {@link SessionTerminateReasons::START_FAILED} and
-     * the onSessionCreated callback is not invoked.
+     * Null is returned, and the onSessionCreated callback is not invoked, when
+     * - the player is not connected (a session would never be removed again),
+     * - the session cannot be instantiated,
+     * - its start fails: the session is terminated with {@link SessionTerminateReasons::START_FAILED}, or
+     * - the session is no longer active, or no longer this player's session, once started
+     *   (e.g. it terminated itself in onStart()).
+     * Errors are logged.
      *
      * @param Player $player  The player to create a session for.
      * @param mixed  ...$args Additional arguments forwarded to the session constructor.
@@ -187,6 +223,9 @@ class SessionManager{
         $playerId = $player->getId();
         if(isset($this->sessions[$playerId])){
             return $this->sessions[$playerId];
+        }
+        if(!$player->isConnected()){
+            return null;
         }
 
         try{
@@ -212,13 +251,12 @@ class SessionManager{
             return null;
         }
 
-        if($this->onSessionCreated !== null){
-            try{
-                ($this->onSessionCreated)($session);
-            }catch(Throwable $e){
-                $this->logFailure("onSessionCreated callback failed", $e);
-            }
+        if(!$session->isActive() || ($this->sessions[$playerId] ?? null) !== $session){
+            // The session ended during its own start (e.g. onStart() terminated it).
+            return null;
         }
+
+        $this->invokeCreatedCallback($session);
         return $session;
     }
 
@@ -235,7 +273,7 @@ class SessionManager{
         $session = $this->getSession($playerOrId);
         if($session === null){
             $id = $playerOrId instanceof Player ? $playerOrId->getName() : $playerOrId;
-            throw new \RuntimeException("No active session found for player '$id'.");
+            throw new \RuntimeException("No active $this->sessionClass session found for player '$id'.");
         }
         return $session;
     }
@@ -259,7 +297,7 @@ class SessionManager{
     /**
      * Returns all active sessions.
      *
-     * @return Session[]
+     * @return list<Session>
      * @phpstan-return list<TSession>
      */
     public function getAllSessions() : array{
@@ -269,25 +307,50 @@ class SessionManager{
     /**
      * Removes and terminates a session.
      *
-     * Accepts either a Session instance or a Player. If no session exists for
-     * the given player, the call is silently ignored.
+     * Accepts a Session instance, a Player or a player's runtime ID. If no session exists for
+     * the given player, or the given Session object is not the player's current session, the call is
+     * silently ignored.
      *
-     * @param Session|Player          $session The session or player to remove.
-     * @param string                  $reason  Termination reason. See {@link SessionTerminateReasons}.
+     * @param Session|Player|int          $session The session, or the player (or runtime ID) whose session to remove.
+     * @param string                      $reason  Termination reason. See {@link SessionTerminateReasons}.
      *
-     * @phpstan-param TSession|Player $session The session or player to remove.
+     * @phpstan-param TSession|Player|int $session The session, or the player (or runtime ID) whose session to remove.
      */
-    public function removeSession(Session|Player $session, string $reason = SessionTerminateReasons::MANUAL) : void{
-        $playerId = $session instanceof Player ? $session->getId() : $session->getPlayer()->getId();
+    public function removeSession(Session|Player|int $session, string $reason = SessionTerminateReasons::MANUAL) : void{
+        if($session instanceof Session){
+            $playerId = $session->getPlayer()->getId();
+        }elseif($session instanceof Player){
+            $playerId = $session->getId();
+        }else{
+            $playerId = $session;
+        }
         $stored = $this->sessions[$playerId] ?? null;
         if($stored === null || ($session instanceof Session && $stored !== $session)){
             // Nothing to remove, or a stale session object of the same player: the current one must stay.
             return;
         }
-        $session = $stored;
 
         // Unregister from sessions map first to prevent re-entry.
         unset($this->sessions[$playerId]);
+
+        $this->completeTermination($stored, $reason);
+    }
+
+    /**
+     * Terminates a session this manager no longer holds in its map: runs onTerminate() and then
+     * the onSessionTerminated callback, exactly once. Does nothing if the session is not active.
+     *
+     * @param Session          $session The session to finish.
+     * @param string           $reason  Termination reason.
+     *
+     * @phpstan-param TSession $session The session to finish.
+     *
+     * @internal Called by {@link Session::terminate()} and {@link removeSession()}.
+     */
+    public function completeTermination(Session $session, string $reason) : void{
+        if(!$session->isActive()){
+            return;
+        }
 
         // onTerminate() always runs before the onSessionTerminated callback.
         try{
@@ -323,8 +386,15 @@ class SessionManager{
     /**
      * Registers a callback invoked after a session is created and started.
      *
+     * The callback is also invoked right away for every session that is already active, so that
+     * sessions created before registration (e.g. for the players that were online when the manager
+     * was constructed) are covered too.
+     *
      * The callback may type its parameter with the concrete session class.
-     * Not invoked when the session fails to start.
+     * Not invoked when the session fails to start or ends during its start.
+     *
+     * There is a single slot: registering again replaces the previous callback (and invokes the new one
+     * for the active sessions again).
      *
      * @param \Closure(TSession): void $callback
      *
@@ -332,11 +402,18 @@ class SessionManager{
      */
     public function onSessionCreated(\Closure $callback) : self{
         $this->onSessionCreated = $callback;
+        foreach($this->getAllSessions() as $session){
+            if($session->isActive()){
+                $this->invokeCreatedCallback($session);
+            }
+        }
         return $this;
     }
 
     /**
      * Registers a callback invoked after a session is terminated and removed.
+     *
+     * There is a single slot: registering again replaces the previous callback.
      *
      * @param \Closure(TSession, string): void $callback
      *
@@ -380,6 +457,10 @@ class SessionManager{
 
     /** @internal Called by ManagerMethodDispatcher. */
     public function onPlayerJoin(PlayerJoinEvent $event) : void{
+        if($this->closed){
+            // Closed while the event was being dispatched; its dispatcher was already resolved.
+            return;
+        }
         $this->createSession($event->getPlayer());
     }
 
@@ -400,6 +481,24 @@ class SessionManager{
      */
     private function instantiateSession(Player $player, mixed ...$args) : Session{
         return new ($this->sessionClass)($this, $player, ...$args);
+    }
+
+    /**
+     * Invokes the onSessionCreated callback for a session, logging a failure.
+     *
+     * @param Session          $session The session that was created.
+     *
+     * @phpstan-param TSession $session The session that was created.
+     */
+    private function invokeCreatedCallback(Session $session) : void{
+        if($this->onSessionCreated === null){
+            return;
+        }
+        try{
+            ($this->onSessionCreated)($session);
+        }catch(Throwable $e){
+            $this->logFailure("onSessionCreated callback failed", $e);
+        }
     }
 
     /**
@@ -437,15 +536,13 @@ class SessionManager{
             return;
         }
         foreach($this->plugin->getServer()->getOnlinePlayers() as $player){
-            if($player->isOnline()){
-                $this->createSession($player);
-            }
+            $this->createSession($player); // Ignores players that are not connected.
         }
     }
 
     /**
-     * Collects lifecycle dispatchers for PlayerJoin and PlayerQuit events
-     * and appends them to {@link $eventBindingList}.
+     * Collects the lifecycle dispatcher for PlayerJoin events
+     * and appends it to {@link $eventBindingList}.
      *
      * PlayerJoin dispatcher registration is skipped if the session class
      * does not implement {@link LifecycleSession}, as those sessions are
@@ -464,11 +561,19 @@ class SessionManager{
                 methodName: "onPlayerJoin",/** @see self::onPlayerJoin() */
             );
         }
+    }
 
+    /**
+     * Appends the PlayerQuit dispatcher to {@link $eventBindingList}.
+     *
+     * It runs at MONITOR priority, like {@link PlayerMap}, and is added after the session handlers so that
+     * a session's own PlayerQuitEvent handlers of the same priority still run before the session is removed.
+     */
+    private function collectSessionQuitBinding() : void{
         $this->eventBindingList[] = new ManagerMethodDispatcher(
             sessionManager: $this,
             eventClass: PlayerQuitEvent::class,
-            priority: EventPriority::HIGHEST,
+            priority: EventPriority::MONITOR,
             handleCancelled: false,
             methodName: "onPlayerQuit",/** @see self::onPlayerQuit() */
         );
@@ -478,10 +583,9 @@ class SessionManager{
      * Scans the session class for {@link SessionEventHandler} attributes and
      * appends the resulting dispatchers to {@link $eventBindingList}.
      *
-     * Each public method annotated with {@link SessionEventHandler} is validated
-     * for a correct handler signature (exactly one non-nullable {@link Event}
-     * subclass parameter). Invalid event classes or signatures are logged as
-     * warnings and skipped.
+     * Each method annotated with {@link SessionEventHandler} is validated: it must be public, take exactly
+     * one non-nullable {@link Event} parameter that accepts the attribute's event class, and the event class
+     * must expose a player (`getPlayer()` or `getEntity()`). Anything else is logged as a warning and skipped.
      *
      * The collected dispatchers are registered with {@link SessionEventListenerRegistry}
      * in {@link registerEventBindings()}.
@@ -489,23 +593,46 @@ class SessionManager{
      * @noinspection PhpUnhandledExceptionInspection
      */
     private function collectSessionEventBindings() : void{
+        $logger = $this->plugin->getLogger();
         $reflection = new ReflectionClass($this->sessionClass);
-        foreach($reflection->getMethods(ReflectionMethod::IS_PUBLIC) as $method){
-            foreach($method->getAttributes(SessionEventHandler::class) as $attribute){
-                $methodName = $method->getName();
+        foreach($reflection->getMethods() as $method){
+            $attributes = $method->getAttributes(SessionEventHandler::class);
+            if($attributes === []){
+                continue;
+            }
 
+            $methodName = $method->getName();
+            if(!$method->isPublic()){
+                $logger->warning(
+                    "Ignored #[SessionEventHandler] on non-public method $this->sessionClass::$methodName"
+                );
+                continue;
+            }
+
+            foreach($attributes as $attribute){
                 /** @var SessionEventHandler $handler */
                 $handler = $attribute->newInstance();
 
                 if(!is_a($handler->eventClass, Event::class, true)){
-                    $this->plugin->getLogger()->warning(
-                        "Ignored invalid event class on $this->sessionClass::$methodName"
+                    $logger->warning("Ignored invalid event class on $this->sessionClass::$methodName");
+                    continue;
+                }
+                $parameterClass = $this->getHandlerParameterClass($method);
+                if($parameterClass === null){
+                    $logger->warning("Ignored invalid handler signature on $this->sessionClass::$methodName");
+                    continue;
+                }
+                if(!is_a($handler->eventClass, $parameterClass, true)){
+                    $logger->warning(
+                        "Ignored $this->sessionClass::$methodName: its parameter type $parameterClass " .
+                        "does not accept $handler->eventClass"
                     );
                     continue;
                 }
-                if(!$this->isValidHandlerMethod($method)){
-                    $this->plugin->getLogger()->warning(
-                        "Ignored invalid handler signature on $this->sessionClass::$methodName"
+                if(PlayerSource::forEventClass($handler->eventClass) === null){
+                    $logger->warning(
+                        "Ignored $this->sessionClass::$methodName: $handler->eventClass has neither " .
+                        "getPlayer() nor getEntity(), so no session can be found for it"
                     );
                     continue;
                 }
@@ -535,27 +662,26 @@ class SessionManager{
     }
 
     /**
-     * Validates that a method has exactly one non-nullable Event parameter.
+     * Returns the class of the single parameter of a handler method.
      *
      * @param ReflectionMethod $method The method to validate.
      *
-     * @return bool True if the method signature is a valid event handler.
+     * @return string|null The parameter's {@link Event} class, or null if the method has no
+     *                                  valid handler signature (exactly one non-nullable Event parameter).
      */
-    private function isValidHandlerMethod(ReflectionMethod $method) : bool{
+    private function getHandlerParameterClass(ReflectionMethod $method) : ?string{
         $parameters = $method->getParameters();
         if(count($parameters) !== 1){
-            return false;
+            return null;
         }
 
         $parameterType = $parameters[0]->getType();
-        if($parameterType === null || $parameterType->allowsNull()){
-            return false;
-        }
-        if(!$parameterType instanceof \ReflectionNamedType){
-            return false;
+        if(!$parameterType instanceof \ReflectionNamedType || $parameterType->allowsNull()){
+            return null;
         }
 
-        return is_a($parameterType->getName(), Event::class, true);
+        $name = $parameterType->getName();
+        return is_a($name, Event::class, true) ? $name : null;
     }
 
 }

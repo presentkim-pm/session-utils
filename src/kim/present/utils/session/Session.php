@@ -34,7 +34,11 @@ use pocketmine\player\Player;
  * @template TManager of SessionManager
  */
 abstract class Session{
+    /** Whether this session has started and not terminated yet. */
     private bool $active = false;
+
+    /** Whether this session was terminated. A terminated session can never start again. */
+    private bool $terminated = false;
 
     public function __construct(
         /** @phpstan-var TManager $sessionManager */
@@ -42,15 +46,29 @@ abstract class Session{
         protected readonly Player $player
     ){}
 
+    /** Returns the player this session belongs to. */
     final public function getPlayer() : Player{
         return $this->player;
     }
 
+    /** Returns whether this session has started and has not been terminated yet. */
     final public function isActive() : bool{
         return $this->active;
     }
 
+    /**
+     * Starts this session and calls {@link onStart()}. Calling it on an already started session is a no-op.
+     *
+     * Sessions are started by their {@link SessionManager}; plugin code does not call this method.
+     *
+     * @throws \LogicException If this session was already terminated.
+     *
+     * @internal Called by {@link SessionManager::createSession()}.
+     */
     final public function start() : void{
+        if($this->terminated){
+            throw new \LogicException("Cannot start a session that was already terminated: " . static::class);
+        }
         if($this->active){
             return;
         }
@@ -60,10 +78,11 @@ abstract class Session{
     }
 
     /**
-     * Terminates this session. Calling it on an already terminated session is a no-op.
+     * Terminates this session. Calling it on a session that is not active is a no-op.
      *
      * The termination always runs in the same order: {@link onTerminate()} first, then the
-     * manager's onSessionTerminated callback, each exactly once.
+     * manager's onSessionTerminated callback, each exactly once. This also holds for a session
+     * that its manager does not hold (e.g. a stale one).
      */
     final public function terminate(string $reason = SessionTerminateReasons::MANUAL) : void{
         if(!$this->active){
@@ -72,12 +91,14 @@ abstract class Session{
 
         $this->sessionManager->removeSession($this, $reason);
 
-        // The manager did not know this session (e.g. it never made it into the manager). Finish it here.
-        $this->finalizeTermination($reason);
+        // The manager did not hold this session (e.g. it was replaced). Finish it here.
+        if($this->isActive()){
+            $this->sessionManager->completeTermination($this, $reason);
+        }
     }
 
     /**
-     * Marks this session as terminated and calls {@link onTerminate()}. Does nothing if already terminated.
+     * Marks this session as terminated and calls {@link onTerminate()}. Does nothing if it is not active.
      *
      * @internal Called by {@link SessionManager}; use {@link terminate()} instead.
      */
@@ -87,10 +108,13 @@ abstract class Session{
         }
 
         $this->active = false;
+        $this->terminated = true;
         $this->onTerminate($reason);
     }
 
+    /** Called once when the session starts. An exception terminates the session with START_FAILED. */
     abstract protected function onStart() : void;
 
+    /** Called once when the session terminates, with the reason it was terminated for. */
     abstract protected function onTerminate(string $reason) : void;
 }

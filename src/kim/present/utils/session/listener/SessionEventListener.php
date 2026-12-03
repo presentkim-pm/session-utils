@@ -30,7 +30,6 @@ use kim\present\utils\session\listener\dispatcher\BaseSessionEventDispatcher;
 use pocketmine\event\Cancellable;
 use pocketmine\event\Event;
 use pocketmine\event\RegisteredListener;
-use pocketmine\player\Player;
 
 /**
  * PMMP event listener that routes events to registered session dispatchers.
@@ -41,9 +40,15 @@ use pocketmine\player\Player;
  *
  * When an event is fired, this listener:
  * 1. Extracts the player from the event
- * 2. Iterates registered dispatchers in attachment order
- * 3. Stops remaining dispatchers if handleCancelled is false and the event
+ * 2. Resolves the target of every registered dispatcher, before any handler runs
+ * 3. Dispatches to the resolved targets in attachment order
+ * 4. Stops remaining dispatchers if handleCancelled is false and the event
  *    was cancelled mid-dispatch by a preceding dispatcher
+ *
+ * Resolving first means a session created while the event is being dispatched (e.g. the next step
+ * of a sequence, created by `next()`) does not receive the event that created it.
+ *
+ * @internal
  */
 final class SessionEventListener{
 
@@ -60,11 +65,16 @@ final class SessionEventListener{
     private ?RegisteredListener $registeredListener = null;
 
     /**
+     * @param PlayerSource $playerSource How the player is extracted from the events of this listener.
+     */
+    public function __construct(private readonly PlayerSource $playerSource){}
+
+    /**
      * Handles the PMMP event and dispatches it to relevant sessions.
      *
-     * This method is called by PocketMine-MP's event system and routes the event
-     * to all registered dispatchers in attachment order. Each dispatcher forwards
-     * the event to the corresponding player's session if one exists.
+     * This method is called by PocketMine-MP's event system. All targets are resolved
+     * before the first handler runs; a resolved session that is no longer active when its
+     * turn comes is skipped.
      *
      * If handleCancelled is false and the event becomes cancelled mid-dispatch
      * (e.g. by a preceding dispatcher's session handler), remaining dispatchers
@@ -73,20 +83,29 @@ final class SessionEventListener{
      * @param Event $event The event dispatched by PocketMine-MP.
      */
     public function onEvent(Event $event) : void{
-        $player = $this->extractPlayer($event);
+        $player = $this->playerSource->extract($event);
         if($player === null){
             // Event does not have an associated player, nothing to dispatch.
             return;
         }
 
+        $targets = [];
         foreach($this->eventDispatchers as $dispatcher){
+            $target = $dispatcher->resolveTarget($player);
+            if($target !== null){
+                $targets[] = [$dispatcher, $target];
+            }
+        }
+
+        $cancellable = $event instanceof Cancellable ? $event : null;
+        foreach($targets as [$dispatcher, $target]){
             // Skip remaining dispatchers if the event was cancelled mid-dispatch
             // and this listener does not handle cancelled events.
-            if(!$dispatcher->handleCancelled && $event instanceof Cancellable && $event->isCancelled()){
+            if($cancellable !== null && !$dispatcher->handleCancelled && $cancellable->isCancelled()){
                 return;
             }
 
-            $dispatcher->dispatch($event, $player);
+            $dispatcher->dispatch($event, $target);
         }
     }
 
@@ -134,34 +153,6 @@ final class SessionEventListener{
     /** @return RegisteredListener<*>|null */
     public function getRegisteredListener() : ?RegisteredListener{
         return $this->registeredListener;
-    }
-
-    /**
-     * Extracts the player from an event.
-     *
-     * Checks for getPlayer() first (most player-related events),
-     * then falls back to getEntity() for entity events where the entity is a player.
-     *
-     * @param Event $event The event to extract the player from.
-     *
-     * @return Player|null The player if found, null otherwise.
-     */
-    private function extractPlayer(Event $event) : ?Player{
-        if(method_exists($event, "getPlayer")){
-            $player = $event->getPlayer();
-            if($player instanceof Player){
-                return $player;
-            }
-        }
-
-        if(method_exists($event, "getEntity")){
-            $entity = $event->getEntity();
-            if($entity instanceof Player){
-                return $entity;
-            }
-        }
-
-        return null;
     }
 
 }

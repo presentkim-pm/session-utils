@@ -99,6 +99,7 @@ final class SessionSequence{
             );
         }
 
+        // Validate every step before creating any manager, so that a failure leaks no manager.
         foreach($sessionClasses as $sessionClass){
             if(!is_a($sessionClass, SequenceSession::class, true)){
                 throw new \InvalidArgumentException(
@@ -111,6 +112,9 @@ final class SessionSequence{
                     "SessionSequence manages its own lifecycle — automatic creation on join would cause unexpected behavior."
                 );
             }
+        }
+
+        foreach($sessionClasses as $sessionClass){
             $this->managers[] = new SequenceSessionManager($this->plugin, $sessionClass);
         }
 
@@ -137,9 +141,12 @@ final class SessionSequence{
      * terminated first with {@link SessionTerminateReasons::RESTART}.
      *
      * @param Player $player The player to start the sequence for.
+     *
+     * @return SequenceSession|null The created (or already running) first-step session, or null on failure
+     *                              (e.g. the player is not connected or the session failed to start).
      */
-    public function start(Player $player) : void{
-        $this->enterStep($player, 0);
+    public function start(Player $player) : ?SequenceSession{
+        return $this->enterStep($player, 0);
     }
 
     /**
@@ -151,10 +158,13 @@ final class SessionSequence{
      * @param Player           $player The player to start the sequence for.
      * @param int|class-string $step   Step index (0-based) or fully-qualified session class name.
      *
+     * @return SequenceSession|null The created (or already running) session of that step, or null on failure
+     *                              (e.g. the player is not connected or the session failed to start).
+     *
      * @throws \InvalidArgumentException If the step index is out of range or the class is not in the sequence.
      */
-    public function startFrom(Player $player, int|string $step) : void{
-        $this->enterStep($player, $this->resolveIndex($step));
+    public function startFrom(Player $player, int|string $step) : ?SequenceSession{
+        return $this->enterStep($player, $this->resolveIndex($step));
     }
 
     /**
@@ -187,11 +197,15 @@ final class SessionSequence{
      * Terminates all active sessions across all steps.
      *
      * @param string $reason Termination reason. See {@link SessionTerminateReasons}.
+     *
+     * @return int Number of sessions terminated.
      */
-    public function terminateAll(string $reason = SessionTerminateReasons::MANUAL) : void{
+    public function terminateAll(string $reason = SessionTerminateReasons::MANUAL) : int{
+        $count = 0;
         foreach($this->managers as $manager){
-            $manager->terminateAll($reason);
+            $count += $manager->terminateAll($reason);
         }
+        return $count;
     }
 
     /**
@@ -211,14 +225,16 @@ final class SessionSequence{
 
     /**
      * Terminates the player's sessions in every other step, then creates a session in the given step.
+     *
+     * @return SequenceSession|null The session of the given step, or null on failure.
      */
-    private function enterStep(Player $player, int $index) : void{
+    private function enterStep(Player $player, int $index) : ?SequenceSession{
         foreach($this->managers as $i => $manager){
             if($i !== $index){
                 $manager->removeSession($player, SessionTerminateReasons::RESTART);
             }
         }
-        $this->managers[$index]->createSession($player);
+        return $this->managers[$index]->createSession($player);
     }
 
     /**

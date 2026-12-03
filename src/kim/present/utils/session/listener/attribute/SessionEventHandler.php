@@ -34,7 +34,14 @@ use pocketmine\event\EventPriority;
  * Marks a method as a session-scoped event handler.
  *
  * The method must be public and accept exactly one non-null parameter
- * which is a subclass of pocketmine\event\Event.
+ * which is a subclass of pocketmine\event\Event. The parameter type must accept $eventClass.
+ *
+ * The event class must expose its player through `getPlayer()` or, for entity events, `getEntity()`
+ * (the session of that player receives the event: for example the victim, not the attacker, of
+ * an entity damage event). Handlers for events without either method are ignored with a warning,
+ * and so are non-public handler methods.
+ *
+ * By default cancelled events are not handled, like PocketMine-MP's own `handleCancelled`.
  */
 #[Attribute(Attribute::TARGET_METHOD | Attribute::IS_REPEATABLE)]
 final readonly class SessionEventHandler{
@@ -47,7 +54,7 @@ final readonly class SessionEventHandler{
     public function __construct(
         public string $eventClass,
         public int $priority = EventPriority::NORMAL,
-        public bool $handleCancelled = true
+        public bool $handleCancelled = false
     ){}
 
 }

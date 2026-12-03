@@ -37,18 +37,27 @@ use pocketmine\player\Player;
  * a per-player session instance.
  *
  * The bound method is invoked with the fired event as its only argument.
+ *
+ * @internal
  */
 final readonly class ManagerMethodDispatcher extends BaseSessionEventDispatcher{
 
     /**
-     * @param Event  $event  The event to dispatch.
-     * @param Player $player The player extracted from the event (unused directly;
-     *                       the manager method receives the event and resolves
-     *                       the player itself if needed).
+     * @return object The manager itself, which is always the target.
      *
      * @internal Called by {@link SessionEventListener::onEvent()}.
      */
-    public function dispatch(Event $event, Player $player) : void{
+    public function resolveTarget(Player $player) : object{
+        return $this->sessionManager;
+    }
+
+    /**
+     * @param Event  $event  The event to dispatch.
+     * @param object $target The manager resolved by {@link resolveTarget()}.
+     *
+     * @internal Called by {@link SessionEventListener::onEvent()}.
+     */
+    public function dispatch(Event $event, object $target) : void{
         // The method name is fixed by SessionManager itself (onPlayerJoin / onPlayerQuit).
         $this->sessionManager->{$this->methodName}($event); // @phpstan-ignore method.dynamicName
     }

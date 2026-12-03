@@ -37,33 +37,38 @@ namespace kim\present\utils\session;
  * $manager->removeSession($player, SessionTerminateReasons::PLAYER_QUIT);
  * ```
  */
-interface SessionTerminateReasons{
+final class SessionTerminateReasons{
+
+    private function __construct(){}
 
     /** Session was terminated explicitly by plugin code. */
-    public const MANUAL = "manual";
+    public const string MANUAL = "manual";
 
-    /** Session failed to initialize correctly and was terminated before becoming active. */
-    public const START_FAILED = "start_failed";
+    /**
+     * The session's onStart() threw. The session was already marked active when it ran, so onTerminate()
+     * is called with this reason, but the onSessionCreated callback is not.
+     */
+    public const string START_FAILED = "start_failed";
 
     /** Session was terminated because the player disconnected from the server. */
-    public const PLAYER_QUIT = "player_quit";
+    public const string PLAYER_QUIT = "player_quit";
 
     /** Session was terminated because the owning plugin was disabled. */
-    public const PLUGIN_DISABLE = "plugin_disable";
+    public const string PLUGIN_DISABLE = "plugin_disable";
 
     /** Session reached its intended end state successfully. */
-    public const COMPLETED = "completed";
+    public const string COMPLETED = "completed";
 
     /** Session was abandoned before reaching its end state. */
-    public const CANCELLED = "cancelled";
+    public const string CANCELLED = "cancelled";
 
     /** Session exceeded its allotted time and was forcibly ended. */
-    public const TIMEOUT = "timeout";
+    public const string TIMEOUT = "timeout";
 
     /** Session was terminated to be restarted fresh. */
-    public const RESTART = "restart";
+    public const string RESTART = "restart";
 
     /** Session was terminated due to server maintenance. */
-    public const MAINTENANCE = "maintenance";
+    public const string MAINTENANCE = "maintenance";
 
 }

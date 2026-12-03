@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace kim\present\utils\session\tests;
 
 use kim\present\utils\session\Cooldown;
+use Ramsey\Uuid\Uuid;
 
 final class CooldownTest extends SessionTestCase{
 
@@ -40,19 +41,74 @@ final class CooldownTest extends SessionTestCase{
         self::assertFalse($cooldown->try($alice));
     }
 
-    public function testResetAndClear() : void{
+    public function testRemoveAndClear() : void{
         $cooldown = $this->cooldown(10);
         $alice = $this->makePlayer();
         $bob = $this->makePlayer();
         $cooldown->start($alice);
         $cooldown->start($bob);
 
-        $cooldown->reset($alice);
+        $cooldown->remove($alice);
         self::assertTrue($cooldown->isReady($alice));
         self::assertFalse($cooldown->isReady($bob));
 
         $cooldown->clear();
         self::assertTrue($cooldown->isReady($bob));
+    }
+
+    public function testResetIsADeprecatedAliasOfRemove() : void{
+        $cooldown = $this->cooldown(10);
+        $player = $this->makePlayer();
+        $cooldown->start($player);
+
+        $cooldown->reset($player);
+
+        self::assertTrue($cooldown->isReady($player));
+    }
+
+    public function testCooldownSurvivesReconnect() : void{
+        $cooldown = $this->cooldown(20);
+        $uuid = Uuid::uuid4();
+        $before = $this->makePlayer(true, $uuid);
+        self::assertTrue($cooldown->try($before));
+
+        // Same identity, new runtime id.
+        $after = $this->makePlayer(true, $uuid);
+        self::assertNotSame($before->getId(), $after->getId());
+        self::assertFalse($cooldown->try($after));
+        self::assertSame(20, $cooldown->getRemainingTicks($after));
+
+        // Another player is not affected.
+        self::assertTrue($cooldown->try($this->makePlayer()));
+    }
+
+    public function testGetRemainingSeconds() : void{
+        $cooldown = $this->cooldown(30);
+        $player = $this->makePlayer();
+        self::assertSame(0.0, $cooldown->getRemainingSeconds($player));
+
+        $cooldown->start($player);
+        self::assertSame(1.5, $cooldown->getRemainingSeconds($player));
+
+        $this->tick += 20;
+        self::assertSame(0.5, $cooldown->getRemainingSeconds($player));
+
+        $this->tick += 10;
+        self::assertSame(0.0, $cooldown->getRemainingSeconds($player));
+    }
+
+    public function testTryReadsTheClockOnce() : void{
+        $reads = 0;
+        $cooldown = Cooldown::ticks(10, static function() use (&$reads) : int{
+            ++$reads;
+            return 0;
+        });
+        $player = $this->makePlayer();
+
+        $cooldown->try($player);
+        self::assertSame(1, $reads);
+        $cooldown->try($player);
+        self::assertSame(2, $reads);
     }
 
     public function testStartRestartsRunningCooldown() : void{

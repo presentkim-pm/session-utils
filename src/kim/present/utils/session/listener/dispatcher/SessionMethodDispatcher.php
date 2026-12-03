@@ -26,6 +26,7 @@ declare(strict_types=1);
 
 namespace kim\present\utils\session\listener\dispatcher;
 
+use kim\present\utils\session\Session;
 use pocketmine\event\Event;
 use pocketmine\player\Player;
 
@@ -35,23 +36,33 @@ use pocketmine\player\Player;
  * Looks up the session associated with the given player in the owning
  * SessionManager and invokes the bound method on it. If no active session
  * exists for the player, the dispatch is silently skipped.
+ *
+ * @internal
  */
 final readonly class SessionMethodDispatcher extends BaseSessionEventDispatcher{
 
     /**
-     * @param Event  $event  The event to dispatch.
-     * @param Player $player The player whose session should receive the event.
+     * @return object|null The player's active session, or null if there is none.
      *
      * @internal Called by {@link SessionEventListener::onEvent()}.
      */
-    public function dispatch(Event $event, Player $player) : void{
-        $session = $this->sessionManager->getSession($player);
-        if($session === null){
-            // No active session for this player, nothing to dispatch.
+    public function resolveTarget(Player $player) : ?object{
+        return $this->sessionManager->getSession($player);
+    }
+
+    /**
+     * @param Event  $event  The event to dispatch.
+     * @param object $target The session resolved by {@link resolveTarget()}.
+     *
+     * @internal Called by {@link SessionEventListener::onEvent()}.
+     */
+    public function dispatch(Event $event, object $target) : void{
+        if(!$target instanceof Session || !$target->isActive()){
+            // The session was terminated by an earlier handler of this event.
             return;
         }
         // The method was validated as a #[SessionEventHandler] when the manager was created.
-        $session->{$this->methodName}($event); // @phpstan-ignore method.dynamicName
+        $target->{$this->methodName}($event); // @phpstan-ignore method.dynamicName
     }
 
 }

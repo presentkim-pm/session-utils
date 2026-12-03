@@ -50,6 +50,8 @@ use pocketmine\utils\SingletonTrait;
  *
  * @see BaseSessionEventDispatcher
  * @see SessionEventListener
+ *
+ * @internal
  */
 final class SessionEventListenerRegistry{
     use SingletonTrait;
@@ -94,7 +96,7 @@ final class SessionEventListenerRegistry{
             return;
         }
 
-        $listener = new SessionEventListener();
+        $listener = new SessionEventListener($binding->playerSource);
         $listener->attachBinding($binding);
 
         /** @noinspection PhpUnhandledExceptionInspection */

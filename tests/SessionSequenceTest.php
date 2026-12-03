@@ -7,12 +7,19 @@ namespace kim\present\utils\session\tests;
 use kim\present\utils\session\sequence\SessionSequence;
 use kim\present\utils\session\SessionManager;
 use kim\present\utils\session\SessionTerminateReasons;
+use kim\present\utils\session\tests\Fixture\CascadeStepOne;
+use kim\present\utils\session\tests\Fixture\CascadeStepThree;
+use kim\present\utils\session\tests\Fixture\CascadeStepTwo;
 use kim\present\utils\session\tests\Fixture\LifecycleStep;
 use kim\present\utils\session\tests\Fixture\NotASequenceSession;
 use kim\present\utils\session\tests\Fixture\StepOne;
 use kim\present\utils\session\tests\Fixture\StepThree;
 use kim\present\utils\session\tests\Fixture\StepTwo;
 use PHPUnit\Framework\Attributes\CoversClass;
+use kim\present\utils\session\tests\Fixture\StepSession;
+use pocketmine\event\player\PlayerChatEvent;
+use pocketmine\event\plugin\PluginDisableEvent;
+use pocketmine\player\chat\StandardChatFormatter;
 use pocketmine\player\Player;
 
 #[CoversClass(SessionSequence::class)]
@@ -197,5 +204,81 @@ final class SessionSequenceTest extends SessionTestCase{
             }
         }
         self::assertSame(count($cases), $thrown);
+    }
+
+    public function testStartAndStartFromReturnTheCreatedSession() : void{
+        $seq = $this->sequence();
+        $a = $this->makePlayer();
+        $b = $this->makePlayer();
+
+        $first = $seq->start($a);
+        $third = $seq->startFrom($b, StepThree::class);
+
+        self::assertInstanceOf(StepOne::class, $first);
+        self::assertSame($a, $first->getPlayer());
+        self::assertTrue($first->isActive());
+        self::assertInstanceOf(StepThree::class, $third);
+        self::assertSame($first, $seq->start($a)); // already running: the same session
+    }
+
+    public function testStartReturnsNullOnFailure() : void{
+        $seq = $this->sequence();
+        $gone = $this->makePlayer(false);
+
+        self::assertNull($seq->start($gone));
+        self::assertNull($seq->startFrom($gone, 1));
+        self::assertNull($seq->getCurrentStep($gone));
+    }
+
+    public function testTerminateAllReturnsTheCount() : void{
+        $seq = $this->sequence();
+        $seq->start($this->makePlayer());
+        $seq->startFrom($this->makePlayer(), 1);
+        $seq->startFrom($this->makePlayer(), 2);
+
+        self::assertSame(3, $seq->terminateAll());
+        self::assertSame(0, $seq->terminateAll());
+    }
+
+    public function testAnEventDoesNotCascadeThroughTheSteps() : void{
+        $fake = $this->makePlugin();
+        $seq = new SessionSequence($fake->plugin, CascadeStepOne::class, CascadeStepTwo::class, CascadeStepThree::class);
+        $player = $this->makePlayer();
+        $seq->start($player);
+
+        $fake->fire(new PlayerChatEvent($player, "hi", [], new StandardChatFormatter()));
+
+        // Step one advanced the sequence; the session it created must not get the same event.
+        self::assertSame(1, $seq->getCurrentStep($player));
+        self::assertSame([
+            CascadeStepOne::class . ":start",
+            CascadeStepOne::class . ":chat",
+            CascadeStepOne::class . ":onTerminate:completed",
+            CascadeStepTwo::class . ":start",
+        ], StepSession::$log);
+
+        $fake->fire(new PlayerChatEvent($player, "again", [], new StandardChatFormatter()));
+        self::assertSame(2, $seq->getCurrentStep($player));
+    }
+
+    public function testFailedValidationCreatesNoManager() : void{
+        $fake = $this->makePlugin();
+
+        try{
+            new SessionSequence($fake->plugin, StepOne::class, StepTwo::class, NotASequenceSession::class);
+            self::fail("Expected exception");
+        }catch(\InvalidArgumentException){
+        }
+
+        // Each manager registers a PluginDisableEvent listener; none may have been created.
+        self::assertSame(0, $fake->countRegistrations(PluginDisableEvent::class));
+        self::assertSame([], $fake->registrations);
+    }
+
+    public function testSequenceSessionsCannotBeManagedByAPlainManager() : void{
+        $reflection = new \ReflectionClass(SessionManager::class);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $reflection->newInstance($this->makePlugin()->plugin, StepOne::class);
     }
 }

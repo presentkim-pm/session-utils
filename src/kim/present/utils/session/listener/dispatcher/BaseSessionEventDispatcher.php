@@ -26,6 +26,7 @@ declare(strict_types=1);
 
 namespace kim\present\utils\session\listener\dispatcher;
 
+use kim\present\utils\session\listener\PlayerSource;
 use kim\present\utils\session\SessionManager;
 use pocketmine\event\Event;
 use pocketmine\player\Player;
@@ -37,8 +38,13 @@ use pocketmine\player\Player;
  * shared by all dispatcher types and defines the dispatch contract.
  * Subclasses implement dispatch() to define what happens when the event fires.
  *
+ * Dispatching is split in two steps so that {@link SessionEventListener} can resolve every
+ * target before any handler runs: {@link resolveTarget()} and then {@link dispatch()}.
+ *
  * @see SessionMethodDispatcher
  * @see ManagerMethodDispatcher
+ *
+ * @internal
  */
 abstract readonly class BaseSessionEventDispatcher{
 
@@ -50,6 +56,9 @@ abstract readonly class BaseSessionEventDispatcher{
      * Example: "pocketmine\event\block\BlockBreakEvent|2|1"
      */
     public string $eventKey;
+
+    /** How the player is extracted from the event. Decided once, from the event class. */
+    public PlayerSource $playerSource;
 
     /**
      * @param SessionManager              $sessionManager  The manager that owns this dispatcher.
@@ -73,17 +82,33 @@ abstract readonly class BaseSessionEventDispatcher{
                 "Expected a class-string of " . Event::class . ", got " . $this->eventClass
             );
         }
+        $this->playerSource = PlayerSource::forEventClass($this->eventClass)
+            ?? throw new \InvalidArgumentException(
+                "$this->eventClass has neither getPlayer() nor getEntity(), so no player can be extracted from it"
+            );
         $this->eventKey = $this->eventClass . '|' . $this->priority . '|' . ((int) $this->handleCancelled);
     }
 
     /**
-     * Dispatches the event to the appropriate target.
+     * Resolves the object that will receive the event for the given player.
      *
-     * Called by {@link SessionEventListener::onEvent()} after the player has
-     * been extracted from the event.
+     * Called by {@link SessionEventListener::onEvent()} for every dispatcher before the first
+     * {@link dispatch()}, so that objects created while this event is being dispatched
+     * (e.g. the next step of a sequence) do not receive the same event.
+     *
+     * @return object|null The target, or null if there is nothing to dispatch to.
      *
      * @internal
      */
-    abstract public function dispatch(Event $event, Player $player) : void;
+    abstract public function resolveTarget(Player $player) : ?object;
+
+    /**
+     * Dispatches the event to a target previously returned by {@link resolveTarget()}.
+     *
+     * The target may have become obsolete since it was resolved; implementations skip such targets.
+     *
+     * @internal
+     */
+    abstract public function dispatch(Event $event, object $target) : void;
 
 }

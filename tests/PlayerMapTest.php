@@ -136,6 +136,67 @@ final class PlayerMapTest extends SessionTestCase{
         $map->set($player, 2);
     }
 
+    public function testRemovingEntriesWhileIteratingSkipsThemWithoutWarnings() : void{
+        /** @var PlayerMap<int> $map */
+        $map = new PlayerMap($this->makePlugin()->plugin);
+        $alice = $this->makePlayer();
+        $bob = $this->makePlayer();
+        $carol = $this->makePlayer();
+        $map->set($alice, 1);
+        $map->set($bob, 2);
+        $map->set($carol, 3);
+
+        $seen = [];
+        foreach($map as $player => $value){
+            $seen[] = $value;
+            if($player === $alice){
+                $map->remove($bob);
+                $map->remove($carol);
+            }
+        }
+
+        self::assertSame([1], $seen);
+        self::assertCount(1, $map);
+    }
+
+    public function testOnRemoveExceptionIsLoggedAndDoesNotStopClear() : void{
+        $fake = $this->makePlugin();
+        /** @var PlayerMap<int> $map */
+        $map = new PlayerMap($fake->plugin);
+        $removed = [];
+        $map->onRemove(static function(Player $player, int $value) use (&$removed) : void{
+            $removed[] = $value;
+            throw new \RuntimeException("remove boom $value");
+        });
+        $map->set($this->makePlayer(), 1);
+        $map->set($this->makePlayer(), 2);
+        $map->set($this->makePlayer(), 3);
+
+        $map->clear();
+
+        self::assertSame([1, 2, 3], $removed);
+        self::assertCount(0, $map);
+        self::assertCount(3, $fake->errors);
+        self::assertCount(3, $fake->exceptions);
+        self::assertStringContainsString("remove boom 1", $fake->errors[0]);
+
+        $map->set($this->makePlayer(), 4);
+        $map->close();
+        self::assertTrue($map->isClosed());
+        self::assertCount(0, $map);
+    }
+
+    public function testDisconnectedPlayersAreNotStored() : void{
+        /** @var PlayerMap<int> $map */
+        $map = new PlayerMap($this->makePlugin()->plugin);
+        $gone = $this->makePlayer(false);
+
+        $map->set($gone, 1);
+
+        self::assertFalse($map->has($gone));
+        self::assertCount(0, $map);
+    }
+
     public function testCloseUnregistersListeners() : void{
         $fake = $this->makePlugin();
         /** @var PlayerMap<int> $map */

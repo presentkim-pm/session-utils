@@ -45,7 +45,7 @@ use pocketmine\plugin\PluginBase;
  *
  * @internal
  */
-class SequenceSessionManager extends SessionManager{
+final class SequenceSessionManager extends SessionManager{
 
     /**
      * The next manager in the sequence chain, or null if this is the last step.

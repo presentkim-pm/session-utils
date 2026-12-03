@@ -67,6 +67,8 @@ final class PlayerMap implements \Countable, \IteratorAggregate{
 
     private bool $closed = false;
 
+    private readonly PluginBase $plugin;
+
     /** @var list<RegisteredListener<*>> */
     private array $listeners = [];
 
@@ -76,6 +78,7 @@ final class PlayerMap implements \Countable, \IteratorAggregate{
      * @param PluginBase $plugin The plugin that owns the map.
      */
     public function __construct(PluginBase $plugin){
+        $this->plugin = $plugin;
         $pluginManager = $plugin->getServer()->getPluginManager();
         $this->listeners[] = $pluginManager->registerEvent(
             PlayerQuitEvent::class,
@@ -100,6 +103,9 @@ final class PlayerMap implements \Countable, \IteratorAggregate{
     /**
      * Sets a callback invoked for every entry that leaves the map: {@link remove()}, player quit,
      * {@link clear()} and {@link close()}. It is not invoked when {@link set()} replaces a value.
+     *
+     * An exception thrown by the callback is logged and does not stop the removal, so {@link clear()}
+     * and {@link close()} always finish.
      *
      * @param \Closure(Player, T): void $callback
      *
@@ -142,6 +148,9 @@ final class PlayerMap implements \Countable, \IteratorAggregate{
     /**
      * Stores a value for a player, replacing the previous one.
      *
+     * A player that is not connected any more is ignored (nothing is stored and no exception is thrown),
+     * because no quit event would ever remove its entry.
+     *
      * @param T $value
      *
      * @throws \LogicException If the map is closed (its plugin was disabled).
@@ -149,6 +158,9 @@ final class PlayerMap implements \Countable, \IteratorAggregate{
     public function set(Player $player, mixed $value) : void{
         if($this->closed){
             throw new \LogicException("Cannot set a value: the player map is closed.");
+        }
+        if(!$player->isConnected()){
+            return;
         }
         $id = $player->getId();
         $this->values[$id] = $value;
@@ -173,7 +185,13 @@ final class PlayerMap implements \Countable, \IteratorAggregate{
         $value = $this->values[$id];
         unset($this->values[$id], $this->players[$id]);
         if($this->onRemove !== null){
-            ($this->onRemove)($player, $value);
+            try{
+                ($this->onRemove)($player, $value);
+            }catch(\Throwable $e){
+                $logger = $this->plugin->getLogger();
+                $logger->error("PlayerMap onRemove callback failed: " . $e->getMessage());
+                $logger->logException($e);
+            }
         }
         return $value;
     }
@@ -219,10 +237,18 @@ final class PlayerMap implements \Countable, \IteratorAggregate{
         return count($this->values);
     }
 
-    /** @return \Generator<Player, T, mixed, void> */
+    /**
+     * Iterates a snapshot of the entries, so entries may be removed (or added) while iterating.
+     * Entries removed before their turn are skipped; entries added meanwhile are not visited.
+     *
+     * @return \Generator<Player, T, mixed, void>
+     */
     public function getIterator() : \Generator{
-        foreach($this->values as $id => $value){
-            yield $this->players[$id] => $value;
+        foreach(array_keys($this->values) as $id){
+            if(!array_key_exists($id, $this->values)){
+                continue; // Removed while iterating.
+            }
+            yield $this->players[$id] => $this->values[$id];
         }
     }
 }

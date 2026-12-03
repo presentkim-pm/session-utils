@@ -33,6 +33,9 @@ final class FakePlugin{
     /** @var list<string> */
     public array $errors = [];
 
+    /** @var list<string> */
+    public array $warnings = [];
+
     /** @var list<\Throwable> */
     public array $exceptions = [];
 
@@ -47,6 +50,9 @@ final class FakePlugin{
         $logger = $createMock(\AttachableLogger::class);
         $logger->method("error")->willReturnCallback(function(string $message) : void{
             $this->errors[] = $message;
+        });
+        $logger->method("warning")->willReturnCallback(function(string $message) : void{
+            $this->warnings[] = $message;
         });
         $logger->method("logException")->willReturnCallback(function(\Throwable $e) : void{
             $this->exceptions[] = $e;

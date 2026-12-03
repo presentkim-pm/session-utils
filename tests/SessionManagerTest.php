@@ -7,7 +7,12 @@ namespace kim\present\utils\session\tests;
 use kim\present\utils\session\SessionManager;
 use kim\present\utils\session\SessionTerminateReasons;
 use kim\present\utils\session\tests\Fixture\FailingStartSession;
+use kim\present\utils\session\tests\Fixture\HandlerSession;
+use kim\present\utils\session\tests\Fixture\InvalidHandlersSession;
+use kim\present\utils\session\tests\Fixture\LifecycleRecordingSession;
 use kim\present\utils\session\tests\Fixture\RecordingSession;
+use kim\present\utils\session\tests\Fixture\StepOne;
+use kim\present\utils\session\tests\Fixture\TerminateOnStartSession;
 use PHPUnit\Framework\Attributes\CoversClass;
 use pocketmine\event\block\BlockBreakEvent;
 use pocketmine\event\plugin\PluginDisableEvent;
@@ -62,6 +67,7 @@ final class SessionManagerTest extends SessionTestCase{
             self::fail("Expected exception");
         }catch(\RuntimeException $e){
             self::assertStringContainsString("Player1", $e->getMessage());
+            self::assertStringContainsString(RecordingSession::class, $e->getMessage());
         }
 
         $session = $manager->getOrCreateSession($player);
@@ -331,5 +337,200 @@ final class SessionManagerTest extends SessionTestCase{
         (new PluginDisableEvent($other->plugin))->call();
 
         self::assertFalse($manager->isClosed());
+    }
+
+    public function testGetPluginAndRemoveSessionByRuntimeId() : void{
+        $fake = $this->makePlugin();
+        $manager = new SessionManager($fake->plugin, RecordingSession::class);
+        $player = $this->makePlayer();
+        $session = self::createSessionOf($manager, $player);
+
+        self::assertSame($fake->plugin, $manager->getPlugin());
+
+        $manager->removeSession($player->getId(), SessionTerminateReasons::TIMEOUT);
+
+        self::assertFalse($session->isActive());
+        self::assertNull($manager->getSession($player));
+        self::assertSame(["start", "onTerminate:timeout"], RecordingSession::$log);
+        $manager->removeSession($player->getId()); // unknown id: ignored
+    }
+
+    public function testDisconnectedPlayerGetsNoSession() : void{
+        $fake = $this->makePlugin();
+        $manager = new SessionManager($fake->plugin, RecordingSession::class);
+        $created = 0;
+        $manager->onSessionCreated(function() use (&$created) : void{
+            ++$created;
+        });
+        $gone = $this->makePlayer(false);
+
+        self::assertNull($manager->createSession($gone));
+        self::assertNull($manager->getOrCreateSession($gone));
+
+        self::assertSame([], $manager->getAllSessions());
+        self::assertSame([], RecordingSession::$log);
+        self::assertSame(0, $created);
+        self::assertSame([], $fake->errors);
+    }
+
+    public function testSessionThatTerminatesInOnStartIsNotReportedAsCreated() : void{
+        $fake = $this->makePlugin();
+        $manager = new SessionManager($fake->plugin, TerminateOnStartSession::class);
+        $events = [];
+        $manager->onSessionCreated(function() use (&$events) : void{
+            $events[] = "created";
+        });
+        $manager->onSessionTerminated(function(TerminateOnStartSession $s, string $reason) use (&$events) : void{
+            $events[] = "terminated:$reason";
+        });
+        $player = $this->makePlayer();
+
+        self::assertNull($manager->createSession($player));
+
+        self::assertNull($manager->getSession($player));
+        self::assertSame(["terminated:cancelled"], $events);
+        self::assertSame(["start", "onTerminate:cancelled"], TerminateOnStartSession::$log);
+        self::assertSame([], $fake->errors);
+    }
+
+    public function testCancelledEventsAreSkippedByDefault() : void{
+        $fake = $this->makePlugin();
+        $manager = new SessionManager($fake->plugin, HandlerSession::class);
+        $player = $this->makePlayer();
+        $session = self::createSessionOf($manager, $player);
+
+        $fake->fire($this->chat($player));
+        self::assertSame(["default", "cancelled"], $session->events);
+
+        $session->events = [];
+        $cancelled = $this->chat($player);
+        $cancelled->cancel();
+        $fake->fire($cancelled);
+        self::assertSame(["cancelled"], $session->events);
+    }
+
+    public function testOnSessionCreatedIsInvokedForSessionsThatAlreadyExist() : void{
+        $manager = new SessionManager($this->makePlugin()->plugin, RecordingSession::class);
+        $first = self::createSessionOf($manager, $this->makePlayer());
+        $second = self::createSessionOf($manager, $this->makePlayer());
+        $ended = self::createSessionOf($manager, $this->makePlayer());
+        $manager->removeSession($ended);
+
+        $seen = [];
+        $manager->onSessionCreated(function(RecordingSession $session) use (&$seen) : void{
+            $seen[] = $session;
+        });
+        self::assertSame([$first, $second], $seen);
+
+        $third = self::createSessionOf($manager, $this->makePlayer());
+        self::assertSame([$first, $second, $third], $seen);
+    }
+
+    public function testOnSessionCreatedCoversPlayersOnlineWhenTheManagerIsConstructed() : void{
+        $fake = $this->makePlugin();
+        $online = $this->makePlayer();
+        $fake->onlinePlayers = [$online];
+        $manager = new SessionManager($fake->plugin, LifecycleRecordingSession::class);
+
+        $count = 0;
+        $manager->onSessionCreated(function() use (&$count) : void{
+            ++$count;
+        });
+
+        self::assertSame(1, $count);
+    }
+
+    public function testCallbackFailureOnRetroactiveInvocationIsLogged() : void{
+        $fake = $this->makePlugin();
+        $manager = new SessionManager($fake->plugin, RecordingSession::class);
+        self::createSessionOf($manager, $this->makePlayer());
+
+        $manager->onSessionCreated(static function() : void{
+            throw new \RuntimeException("created boom");
+        });
+
+        self::assertCount(1, $fake->errors);
+        self::assertStringContainsString("created boom", $fake->errors[0]);
+    }
+
+    public function testConstructorRejectsInvalidSessionClasses() : void{
+        $plugin = $this->makePlugin()->plugin;
+        $reflection = new \ReflectionClass(SessionManager::class);
+
+        foreach([\stdClass::class, "Nope\\Missing", StepOne::class] as $class){
+            try{
+                $reflection->newInstance($plugin, $class);
+                self::fail("Expected exception for $class");
+            }catch(\InvalidArgumentException){
+            }
+        }
+    }
+
+    public function testHandlersWithInvalidSignaturesAreSkippedWithWarnings() : void{
+        $fake = $this->makePlugin();
+        $manager = new SessionManager($fake->plugin, InvalidHandlersSession::class);
+        $player = $this->makePlayer();
+        $session = self::createSessionOf($manager, $player);
+
+        self::assertCount(3, $fake->warnings);
+        $warnings = implode("\n", $fake->warnings);
+        self::assertStringContainsString("onMismatch", $warnings);
+        self::assertStringContainsString("onNoPlayer", $warnings);
+        self::assertStringContainsString("onHidden", $warnings);
+
+        // Only the valid handler is registered and dispatched (the others would throw a TypeError).
+        $fake->fire($this->chat($player));
+        self::assertSame(["chat"], $session->events);
+        self::assertSame(1, $fake->countRegistrations(PluginDisableEvent::class)); // the manager's own listener
+        self::assertSame(0, $fake->countRegistrations(BlockBreakEvent::class));
+    }
+
+    public function testSessionCannotStartAfterTermination() : void{
+        $manager = new SessionManager($this->makePlugin()->plugin, RecordingSession::class);
+        $session = self::createSessionOf($manager, $this->makePlayer());
+        $session->terminate();
+
+        try{
+            $session->start();
+            self::fail("Expected exception");
+        }catch(\LogicException $e){
+            self::assertStringContainsString(RecordingSession::class, $e->getMessage());
+        }
+        self::assertFalse($session->isActive());
+        self::assertSame(["start", "onTerminate:manual"], RecordingSession::$log);
+    }
+
+    public function testTerminatingASessionTheManagerDoesNotHoldStillRunsTheCallbackOnce() : void{
+        $manager = new SessionManager($this->makePlugin()->plugin, RecordingSession::class);
+        $manager->onSessionTerminated(function(RecordingSession $s, string $reason) : void{
+            RecordingSession::$log[] = "callback:$reason";
+        });
+        $player = $this->makePlayer();
+
+        // Started by hand, so it never made it into the manager.
+        $loose = new RecordingSession($manager, $player);
+        $loose->start();
+        $loose->terminate(SessionTerminateReasons::TIMEOUT);
+        $loose->terminate(SessionTerminateReasons::TIMEOUT);
+
+        self::assertFalse($loose->isActive());
+        self::assertSame(["start", "onTerminate:timeout", "callback:timeout"], RecordingSession::$log);
+    }
+
+    public function testQuitIsHandledAtMonitorPriority() : void{
+        $fake = $this->makePlugin();
+        $manager = new SessionManager($fake->plugin, RecordingSession::class);
+        $player = $this->makePlayer();
+        self::createSessionOf($manager, $player);
+
+        $fake->fire(new PlayerQuitEvent($player, "bye", "quit"));
+
+        self::assertNull($manager->getSession($player));
+        $quit = array_values(array_filter(
+            $fake->registrations,
+            static fn(array $r) : bool => $r["event"] === PlayerQuitEvent::class
+        ));
+        self::assertCount(1, $quit);
+        self::assertSame(\pocketmine\event\EventPriority::MONITOR, $quit[0]["listener"]->getPriority());
     }
 }
